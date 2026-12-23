@@ -1,0 +1,41 @@
+namespace rk
+
+test "all layout roots follow BHO conventions" {
+    let c = layout("crypt")?
+    let b = layout("busy")?
+    let s = layout("sterile")?
+    assert c.themes == "bones/templates" && c.assets == "home/assets"
+    assert b.themes == "templates" && b.content == c.content && b.assets == "assets"
+    assert s.content == "src/content" && s.themes == "config/templates" && s.assets == "src/assets" && s.output == "dist"
+    assert (try layout("other")).is_err()
+}
+
+test "unsafe relative components are rejected at every depth" (seed: u64) {
+    let name = "docs/$seed/notes.md"
+    assert relative(name)
+    for bad in ["..", ".", "", "\t", "a\\b", "\n"] { assert !relative("$name/$bad/file") }
+    assert !relative("/$name")
+}
+
+test "duplicate keys and stale or injected cache entries fail closed" {
+    assert (try parse("a: 1\na: 2", "fixture")).is_err()
+    let l = layout("crypt")?
+    let text = "paths:\n"
+    let p = paths(l)
+    for k in p.keys_view() {
+        let value = p.get(k) ?? ""
+        let full = if value == "" { "/site" } else { "/site/$value" }
+        text.push("  $k: $full\n")
+    }
+    let d = parse(text, "fixture")?
+    let id = mapping(d, "fixture")?
+    validate_cache("/site", l, d, id)?
+    assert (try validate_cache("/other", l, d, id)).is_err()
+    let bad = parse("${text}  PATH: /bin\n", "fixture")?
+    let node = mapping(bad, "fixture")?
+    assert (try validate_cache("/site", l, bad, node)).is_err()
+}
+
+test "native Markdown smoke and literal task boundary" {
+    assert md.to_html_with("- [x] test", md.Options.commonmark()).contains("[x] test")
+}

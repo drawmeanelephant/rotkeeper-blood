@@ -1,0 +1,183 @@
+namespace rk
+
+priv fn error(message: str) -> Problem { Problem { message: message.clone() } }
+
+priv fn relative(path: str) -> bool {
+    for part in path.split("/") {
+        if part == "" || part == "." || part == ".." || part.contains("\\") { return false }
+        for i in 0..part.len() { if part.byte(i) < 32 { return false } }
+    }
+    true
+}
+
+// Fs.resolve supplies the physical working directory. Inspect every descendant
+// without following links, including dangling links at prospective write paths.
+priv fn inspect(root: str, path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if !relative(path) { fail error("unsafe relative path: $path") }
+    let here = root.clone()
+    let kind: std.sys.FileKind = .Dir
+    for part in path.split("/") {
+        if kind != .Dir { fail error("expected directory: $here") }
+        here = std.path.join(here, part)
+        let st = std.sys.Fs.stat(here) catch {
+            std.sys.IoError { kind: .NotFound, .. } => return .None,
+            e => fail e,
+        }
+        kind = st.kind
+        if kind != .Dir && kind != .File { fail error("refusing link or special file: $here") }
+    }
+    .Some(kind)
+}
+
+priv const CONFIG: str = "bones/config/rotkeeper.yaml"
+
+priv fn discover() -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let root = std.sys.Fs.resolve(".")?
+    while root != "" {
+        if inspect(root, CONFIG)? is .Some(.File) { return root }
+        let parent = std.path.parent(root) ?? ""
+        if parent == root { break }
+        root = parent
+    }
+    fail error("no $CONFIG found here or in a parent directory")
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    std.sys.Fs.read_text(path) catch {
+        std.Malformed { .. } => fail error("expected UTF-8: $path"),
+        e => fail e,
+    }
+}
+
+priv struct Layout {
+    priv style: str,
+    priv content: str,
+    priv themes: str,
+    priv assets: str,
+    priv output: str,
+}
+
+priv fn layout(style: str) -> Layout fails { Problem } {
+    match style {
+        "crypt" => Layout { style: "crypt", content: "home/content", themes: "bones/templates", assets: "home/assets", output: "output" },
+        "busy" => Layout { style: "busy", content: "home/content", themes: "templates", assets: "assets", output: "output" },
+        "sterile" => Layout { style: "sterile", content: "src/content", themes: "config/templates", assets: "src/assets", output: "dist" },
+        _ => fail error("invalid layout_style '$style' (expected crypt, busy or sterile)"),
+    }
+}
+
+priv fn paths(l: Layout) -> Map<str, str> {
+    let p: Map<str, str> = Map.new()
+    p.insert("ROOT_DIR", "")
+    p.insert("BONES_DIR", "bones")
+    p.insert("CONFIG_DIR", "bones/config")
+    p.insert("SCRIPT_DIR", "bones/scripts")
+    p.insert("REPORT_DIR", "bones/reports")
+    p.insert("LOG_DIR", "bones/logs")
+    p.insert("TMP_DIR", "bones/tmp")
+    p.insert("ARCHIVE_DIR", "bones/archive")
+    p.insert("RELEASE_DIR", "bones/archive/releases")
+    p.insert("BOOK_REPORT_DIR", "bones/book-reports")
+    p.insert("META_DIR", "bones/meta")
+    p.insert("CONTENT_DIR", l.content.clone())
+    p.insert("TEMPLATE_DIR", l.themes.clone())
+    p.insert("ASSETS_DIR", l.assets.clone())
+    p.insert("OUTPUT_DIR", l.output.clone())
+    p.insert("WEB_DIR", l.output.clone())
+    p.insert("DOCS_DIR", "${l.content}/docs")
+    p.insert("HELP_DIR", "${l.content}/help")
+    p
+}
+
+priv fn mapping(d: yaml.Doc, path: str) -> yaml.NodeId fails { Problem } {
+    let .Some(id) = d.root_id() else { fail error("$path: empty YAML") }
+    if d.kind(id) != .Map { fail error("$path: expected YAML mapping") }
+    id
+}
+
+priv fn scalar(d: yaml.Doc, id: yaml.NodeId, key: str, fallback: str) -> str fails { Problem } {
+    let .Some(n) = d.get(id, key) else { return fallback.clone() }
+    if d.is_null(n) { return fallback.clone() }
+    let .Some(v) = d.as_str(n) else { fail error("$key must be a scalar") }
+    v
+}
+
+priv fn keys(d: yaml.Doc, id: yaml.NodeId) -> Vec<str> fails { Problem } {
+    if d.kind(id) != .Map { fail error("expected a YAML mapping") }
+    let names: Vec<str> = []
+    for i in 0..d.pair_count(id) {
+        let .Some(k) = d.at(id, i * 2) else { fail error("missing YAML key") }
+        let .Some(name) = d.as_str(k) else { fail error("expected scalar YAML key") }
+        names.push(move name)
+    }
+    names
+}
+
+priv fn validate_cache(root: str, l: Layout, d: yaml.Doc, id: yaml.NodeId) fails { Problem } {
+    let .Some(cache) = d.get(id, "paths") else { return }
+    let expected = paths(l)
+    for k in keys(d, cache)? {
+        let .Some(part) = expected.lookup(k) else { fail error("unexpected paths key: $k") }
+        let want = if part == "" { "$root" } else { std.path.join(root, part) }
+        if scalar(d, cache, k, "")? != want { fail error("paths.$k must equal $want (stale or unsafe cache)") }
+    }
+    for k in ["ROOT_DIR","BONES_DIR","CONTENT_DIR","OUTPUT_DIR","TEMPLATE_DIR","ASSETS_DIR","DOCS_DIR","META_DIR"] {
+        if d.get(cache, k).is_none() { fail error("missing paths.$k") }
+    }
+}
+
+priv struct Site {
+    priv root: str,
+    priv dirs: Layout,
+    priv project: str,
+    priv author: str,
+    priv version: str,
+    priv theme: str,
+    priv format: str,
+    priv profile: str,
+    priv extensions: Vec<str>,
+    priv config: yaml.Doc,
+}
+
+priv fn load(root: str) -> Site needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let d = parse(read("$root/$CONFIG")?, CONFIG)?
+    let id = mapping(d, CONFIG)?
+    let l = layout(scalar(d, id, "layout_style", "crypt")?)?
+    validate_cache(root, l, d, id)?
+    let p = paths(l)
+    for k in p.keys_view() {
+        let part = p.get(k) ?? ""
+        if part != "" && inspect(root, part)? is .Some(.File) { fail error("expected directory: $part") }
+    }
+    let theme = scalar(d, id, "default_template", "")?
+    if d.get(id, "theme_registry") is .Some(reg) {
+        for key in keys(d, reg)? {
+            let name = scalar(d, reg, key, "")?
+            if !(inspect(root, "${l.themes}/$name")? is .Some(.File)) { fail error("missing theme_registry.$key: $name") }
+            if key == "default" { theme = name }
+        }
+    }
+    if theme == "" {
+        let names: Vec<str> = []
+        for f in std.sys.Fs.list("$root/${l.themes}")? {
+            if f.kind == .File && f.name.ends_with(".html") { names.push(f.name.clone()) }
+        }
+        names.sort()
+        theme = names.get(0) ?? ""
+    }
+    if theme == "" || !(inspect(root, "${l.themes}/$theme")? is .Some(.File)) { fail error("missing default template in ${l.themes}: $theme") }
+    let extensions: Vec<str> = []
+    if d.get(id, "markdown_extensions") is .Some(ext) {
+        if d.kind(ext) != .Seq { fail error("markdown_extensions must be a list") }
+        for i in 0..d.child_count(ext) {
+            let .Some(n) = d.at(ext, i) else { fail error("invalid extension list") }
+            let name = d.as_str(n) ?? ""
+            if name != "comments" && name != "highlights" && name != "callouts" { fail error("unsupported markdown extension: $name") }
+            extensions.push(move name)
+        }
+    }
+    let version = if inspect(root, "bones/config/version")? is .Some(.File) { read("$root/bones/config/version")?.trim() } else { "unknown" }
+    Site { root: root.clone(), dirs: move l, theme: move theme, extensions: move extensions,
+        version: move version, project: scalar(d,id,"project","")?, author: scalar(d,id,"author","")?,
+        format: scalar(d,id,"input_format","markdown")?, profile: scalar(d,id,"render_profile","html")?, config: move d }
+}

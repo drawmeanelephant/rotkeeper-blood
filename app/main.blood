@@ -1,0 +1,52 @@
+namespace rk
+
+priv struct Problem { priv message: str }
+
+priv fn parse(text: str, path: str) -> yaml.Doc fails { Problem } {
+    let opts = yaml.Options.default()
+    opts.allow_duplicate_keys = false
+    yaml.parse_with(text, opts) catch {
+        yaml.Error { line, col, msg, .. } => fail Problem { message: "$path:$line:$col: $msg" }
+    }
+}
+
+priv const VERSION: str = "rotkeeper-blood v0.1.0-dev\n"
+priv const HELP: str = "Rotkeeper Blood · tend the necropolis\nUsage: rotkeeper-blood <command> [--dry-run] [--verbose]\n  preflight            Check site and native renderer\n  status [--short|--json]  Inspect content and output\n  help | --version\n"
+
+priv fn run(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let cmd = args.get(0) ?? "help"
+    if cmd == "help" || cmd == "-h" || cmd == "--help" { return HELP }
+    if cmd == "-v" || cmd == "--version" { return VERSION }
+    if cmd != "status" && cmd != "preflight" {
+        if cmd == "cleanup" || cmd == "ingest" || cmd == "sync-inbox" || cmd == "reseed" { fail error("The '$cmd' command has been permanently removed.") }
+        fail error("unknown or unimplemented command: $cmd (run rotkeeper-blood help)")
+    }
+    for i in 1..args.len() {
+        let flag = args[i]
+        if flag == "-h" || flag == "--help" { return HELP }
+        if flag == "-v" || flag == "--version" { return VERSION }
+        if flag == "--dry-run" || flag == "--verbose" { continue }
+        if cmd == "status" && (flag == "--json" || flag == "--short") { continue }
+        fail error("unsupported $cmd option: $flag")
+    }
+    if args.contains("--short") && args.contains("--json") { fail error("choose --short or --json") }
+    let s = load(discover()?)?
+    if args.contains("--verbose") { std.sys.Stdio.eprintln("[INFO] ${s.root} · ${s.dirs.style} · ${s.theme}") }
+    if cmd == "status" { return status(s, args.contains("--short"), args.contains("--json"))? }
+    if s.format != "markdown" || s.profile != "html" { fail error("only input_format markdown and render_profile html are implemented") }
+    if args.contains("--dry-run") { return "[DRY-RUN] Would smoke-test native Markdown → HTML\n" }
+    if md.to_html_with("# Rotkeeper", md.Options.commonmark()) != "<h1>Rotkeeper</h1>\n" { fail error("native Markdown smoke render failed") }
+    "† Native Markdown → HTML ready · ${s.dirs.style} · ${s.theme}\n"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            std.sys.Stdio.write_out(run(std.os.args())?)?
+            0
+        } catch {
+            Problem { message } => { std.sys.Stdio.eprintln("ERROR: $message"); 1 },
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("ERROR: $path: $kind"); 1 },
+        }
+    }
+}
