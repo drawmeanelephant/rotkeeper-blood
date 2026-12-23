@@ -1,0 +1,41 @@
+name: Native checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install verified Blood 0.0.19
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-macos-arm64.tar.gz -o blood.tar.gz
+          echo '7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128  blood.tar.gz' | shasum -a 256 -c -
+          mkdir toolchain
+          tar -xzf blood.tar.gz -C toolchain
+          echo "$RUNNER_TEMP/toolchain" >> "$GITHUB_PATH"
+      - name: Fetch pinned library sources
+        run: |
+          set -euo pipefail
+          revision=$(awk '/^BLOOD_REV := / {print $3}' Makefile)
+          git init -q "$RUNNER_TEMP/blood-src"
+          git -C "$RUNNER_TEMP/blood-src" fetch --depth=1 https://github.com/anomalyco/blood.git "$revision"
+          echo "BLOOD_SRC=$RUNNER_TEMP/blood-src" >> "$GITHUB_ENV"
+      - name: Compile and test all layouts
+        run: |
+          make test
+          make check
+          make integration
+          ./rotkeeper-blood --version
+          otool -L rotkeeper-blood

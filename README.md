@@ -1,14 +1,28 @@
 # Rotkeeper Blood · 0.1.0-dev
 
-A native tending of the necropolis. Bones hold system state, Home belongs to the author, and Output holds generated pages.
+[![Native checks](https://github.com/drawmeanelephant/rotkeeper-blood/actions/workflows/native.yml/badge.svg)](https://github.com/drawmeanelephant/rotkeeper-blood/actions/workflows/native.yml)
 
-Development on Apple Silicon uses Blood 0.0.19 and Clang. Run `make prepare` with a sibling Blood checkout (override BLOOD_SRC as needed). This exports pinned package sources locally without a network fetch. See ARCHITECTURE.md for revisions, COMPATIBILITY.md for current coverage and ROADMAP.md for milestones.
+**Rotkeeper Blood** is a native reimplementation of [Rotkeeper](https://github.com/drawmeanelephant/rotkeeper) in [Blood](https://blood-lang.org/). It renders Markdown sites offline through existing Rotkeeper themes. The development binary supports `preflight`, `status` and `render`. Mixed-format builds and most operational commands are still in development.
+
+[Roadmap](ROADMAP.md) · [Compatibility](COMPATIBILITY.md) · [Milestones](https://github.com/drawmeanelephant/rotkeeper-blood/milestones) · [Contributing](CONTRIBUTING.md)
+
+> What lives in the bones may yet render again.
+
+Bones hold system state, Home belongs to the author, and Output holds generated pages.
+
+Development on Apple Silicon uses [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19) and Clang. Place the extracted toolchain directory on PATH so the compiler can find its adjacent standard library. Run `make prepare` with a sibling Blood checkout (override BLOOD_SRC as needed). This exports pinned package sources locally without a network fetch. See ARCHITECTURE.md for revisions, COMPATIBILITY.md for current coverage and ROADMAP.md for milestones.
 
 Rotkeeper by drawmeanelephant is MIT per its README. Its checkout contains no standalone license file. Site content and assets retain their individual rights and are excluded from this repository. Blood by Anomaly is MIT. Its license and third-party notices are exported into vendor for redistribution review.
 
 ## Build and try it
 
+From a parent directory, clone the source repositories once. The original Rotkeeper checkout is needed only for the real-site preview and differential suite.
+
 ```sh
+git clone https://github.com/anomalyco/blood.git
+git clone https://github.com/drawmeanelephant/rotkeeper.git
+git clone https://github.com/drawmeanelephant/rotkeeper-blood.git
+cd rotkeeper-blood
 make build
 make test
 make check
