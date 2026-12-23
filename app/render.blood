@@ -1,12 +1,22 @@
 namespace rk
 
-priv fn page_html(s: Site, name: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+priv fn load_page(s: Site, name: str) -> Page needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     let stem = name[0..name.len() - 3].clone()
     let page = frontmatter(read("${s.root}/${s.dirs.content}/$name")?, name)?
     let soul = "bones/meta/$stem.soul.md"
     if inspect(s.root, soul)? is .Some(.File) {
         apply_soul(mut page, frontmatter(read("${s.root}/$soul")?, soul)?)
     }
+    page
+}
+
+priv fn page_html(s: Site, name: str, inventory: Vec<DocEntry>) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let stem = name[0..name.len() - 3].clone()
+    let doc_rel = "${stem}.html"
+    let is_doc = name.starts_with("docs/") || name.starts_with("help/")
+    let page = load_page(s, name)?
+    let title = if is_doc { doc_title(page, doc_rel) } else { page.fields.get("title") ?? "" }
+    if is_doc { page.fields.insert("title", title.clone()) }
     let profile = page.fields.get("render_profile") ?? s.profile
     if profile != "html" && profile != "" { fail error("unsupported render_profile '$profile', expected html") }
     let theme = page.fields.get("template") ?? ""
@@ -31,7 +41,18 @@ priv fn page_html(s: Site, name: str) -> str needs { std.sys.Fs } fails { Proble
         for k in page.fields.keys_view() { cleaned.insert(k.clone(), redact(page.fields.get(k) ?? "", false)?) }
         page.fields = move cleaned
     }
-    let body = markdown(page.body, s.extensions)?
+    let rendered = markdown(page.body, s.extensions)?
+    let body = if is_doc {
+        let doc_nav = doc_navigation(inventory, doc_rel, title)
+        let doc_body = doc_nav.before.clone()
+        doc_body.push("\n")
+        if !template_has_h1(template) { doc_body.push("<h1>${doc_escape(title)}</h1>\n") }
+        doc_body.push(prepare_doc_body(rendered, title))
+        doc_body.push("\n")
+        doc_body.push(doc_nav.after)
+        doc_body.push("\n")
+        doc_body
+    } else { rendered }
     let html = wrap(template, page.fields, body, "${prefix}assets/")?
     if nav != slot {
         html = html.replace(slot, nav)
@@ -59,27 +80,39 @@ priv fn render(s: Site, selection: Vec<str>, dry: bool, verbose: bool) -> str ne
     for requested in selection {
         if !relative(requested) || !requested.ends_with(".md") || !sources.contains(requested) { fail error("expected an existing Markdown path under ${l.content}: $requested") }
     }
+    let planned: Vec<str> = []
+    for name in sources {
+        if !selection.is_empty() && !selection.contains(name) { continue }
+        if name.ends_with(".textile") || name.ends_with(".cook") { fail error("$name: unsupported input, select a Markdown file with --page") }
+        if !name.ends_with(".md") { continue }
+        planned.push(name.clone())
+    }
+    let inventory: Vec<DocEntry> = []
+    for name in planned {
+        let stem = name[0..name.len() - 3].clone()
+        let rel = "${stem}.html"
+        let title = if name.starts_with("docs/") || name.starts_with("help/") {
+            let page = load_page(s, name) catch {
+                Problem { message } => fail error("$name: $message"),
+                e => fail e,
+            }
+            doc_title(page, rel)
+        } else { "" }
+        inventory.push(DocEntry { path: rel, title: title })
+    }
     let pages: Map<str, str> = Map.new()
     let manifest = "bones/manifest.txt"
     check_target(s.root, manifest)?
     let ledger = if std.sys.Fs.exists("${s.root}/$manifest")? { read("${s.root}/$manifest")? } else { "" }
     let entries = ledger.lines()
     if ledger != "" && !ledger.ends_with("\n") { ledger.push("\n") }
-    let warned = false
-    for name in sources {
-        if !selection.is_empty() && !selection.contains(name) { continue }
-        if name.ends_with(".textile") || name.ends_with(".cook") { fail error("$name: unsupported input, select a Markdown file with --page") }
-        if !name.ends_with(".md") { continue }
-        if !warned && (name.starts_with("docs/") || name.starts_with("help/")) {
-            std.sys.Stdio.eprintln("[WARN] Preview only: docs/help navigation and heading anchors are not implemented")
-            warned = true
-        }
+    for name in planned {
         let stem = name[0..name.len() - 3].clone()
         let target = "${l.output}/$stem.html"
         if name.starts_with("assets/") || sources.contains("$stem.textile") || sources.contains("$stem.cook") { fail error("output collision: $target") }
         check_target(s.root, target)?
         if verbose || dry { std.sys.Stdio.eprintln("[PLAN] $name → $target") }
-        let html = page_html(s, name) catch {
+        let html = page_html(s, name, inventory) catch {
             Problem { message } => fail error("$name: $message"),
             e => fail e,
         }

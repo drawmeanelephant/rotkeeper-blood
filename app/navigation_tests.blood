@@ -1,0 +1,75 @@
+namespace rk
+
+test "doc escaping and URL segments match jq" {
+    assert doc_escape("A & <B> \"C\" 'D'") == "A &amp; &lt;B&gt; &quot;C&quot; &apos;D&apos;"
+    assert uri_segment("café page") == "caf%C3%A9%20page"
+    assert uri_segment("a&b'c~d-e_f.g") == "a%26b%27c~d-e_f.g"
+    assert url_path("docs/café page.html") == "docs/caf%C3%A9%20page.html"
+}
+
+test "prepare_doc_body removes matching h1 and demotes others" {
+    let body = "<h1>Title</h1>\n<p>x</p>\n<h1>Other</h1>\n<h1 class=\"anchor\">Title</h1>\n<h1 id=\"keep\">Other</h1>\n<H1>Title</H1>\n<h1>Title</h1>"
+    let expected = "\n<p>x</p>\n<h2>Other</h2>\n<span class=\"anchor\"></span>\n<h2 id=\"keep\">Other</h2>\n\n"
+    assert prepare_doc_body(body, "Title") == expected
+    assert prepare_doc_body("<h1>  Title  </h1>", "Title") == ""
+    assert prepare_doc_body("<h1><span>Title</span></h1>", "Title") == ""
+    assert prepare_doc_body("<h1>Title <a id=\"x\"></a></h1>", "Title") == ""
+    assert prepare_doc_body("<h1>CAFÉ</h1>", "Café") == ""
+    assert prepare_doc_body("<h1>A &amp; B</h1>", "A & B") == ""
+    assert prepare_doc_body("<h1>A 'B'</h1>", "A 'B'") == "<h2>A 'B'</h2>"
+    assert prepare_doc_body("<h1>Title", "Title") == "<h1>Title"
+    assert prepare_doc_body("<h1 class=\"x\">Title", "Title") == "<h1 class=\"x\">Title"
+    assert prepare_doc_body("<h1x>Title</h1x>", "Title") == "<h1x>Title</h1x>"
+    assert prepare_doc_body("<h1\t>Title</h1>", "Title") == "<span\t></span>"
+    assert prepare_doc_body("&lt;h1&gt;Title&lt;/h1&gt;", "Title") == "&lt;h1&gt;Title&lt;/h1&gt;"
+}
+
+test "doc navigation builds breadcrumbs, section list and pagination" {
+    let inventory: Vec<DocEntry> = [
+        DocEntry { path: "index.html", title: "" },
+        DocEntry { path: "other.html", title: "" },
+        DocEntry { path: "docs/index.html", title: "Docs Home" },
+        DocEntry { path: "docs/a.html", title: "A & B" },
+        DocEntry { path: "docs/b/index.html", title: "B" },
+        DocEntry { path: "docs/b/c.html", title: "C & D" },
+        DocEntry { path: "help/index.html", title: "Help" },
+    ]
+    let nav = doc_navigation(inventory, "docs/b/c.html", "C & D")
+    assert nav.before.starts_with("<nav class=\"rk-doc-breadcrumbs\" aria-label=\"Breadcrumb\">\n<ol>\n<li><a href=\"../../index.html\">Home</a></li>\n<li><a href=\"../../docs/index.html\">Docs</a></li>\n<li><a href=\"../../docs/b/index.html\">b</a></li>\n<li aria-current=\"page\">C &amp; D</li>\n</ol>\n</nav>\n")
+    assert nav.before.contains("<li><a href=\"../../docs/index.html\">Docs Home</a></li>\n<li><a href=\"../../docs/a.html\">A &amp; B</a></li>\n<li><a href=\"../../docs/b/c.html\" aria-current=\"page\">C &amp; D</a></li>\n<li><a href=\"../../docs/b/index.html\">B</a></li>")
+    assert nav.after == "<nav class=\"rk-doc-pagination\" aria-label=\"Previous and next pages\">\n<ul>\n<li><a href=\"../../docs/a.html\" rel=\"prev\">Previous: A &amp; B</a></li>\n<li><a href=\"../../docs/b/index.html\" rel=\"next\">Next: B</a></li>\n</ul>\n</nav>\n"
+    let help = doc_navigation(inventory, "help/index.html", "Help")
+    assert help.before.contains("<li><a href=\"../index.html\">Home</a></li>\n\n<li aria-current=\"page\">Help</li>")
+    assert help.before.contains("<summary>Browse Help pages</summary>")
+    assert help.after.contains("<li><span aria-disabled=\"true\">Previous</span></li>\n<li><span aria-disabled=\"true\">Next</span></li>")
+}
+
+test "doc navigation handles missing ancestors and escaped targets" {
+    let inventory: Vec<DocEntry> = [
+        DocEntry { path: "docs/b/c.html", title: "C" },
+        DocEntry { path: "docs/café page.html", title: "A & \"B\"" },
+    ]
+    let nav = doc_navigation(inventory, "docs/b/c.html", "C")
+    assert nav.before.contains("<li>Docs</li>\n<li>b</li>\n<li aria-current=\"page\">C</li>")
+    assert nav.after.contains("<li><a href=\"../../docs/caf%C3%A9%20page.html\" rel=\"prev\">Previous: A &amp; &quot;B&quot;</a></li>")
+    assert nav.after.contains("<li><a href=\"../../docs/caf%C3%A9%20page.html\" rel=\"next\">Next: A &amp; &quot;B&quot;</a></li>")
+    let escaped = doc_navigation(inventory, "docs/café page.html", "A & \"B\"")
+    assert escaped.before.contains("<li><a href=\"../docs/b/c.html\">C</a></li>")
+    assert escaped.before.contains("<li><a href=\"../docs/caf%C3%A9%20page.html\" aria-current=\"page\">A &amp; &quot;B&quot;</a></li>")
+}
+
+test "template h1 detection and title fallback" {
+    assert template_has_h1("<h1>$$title$$</h1>")
+    assert template_has_h1("<H1 class=\"x\">")
+    assert template_has_h1("<h1 >")
+    assert !template_has_h1("<h1\tclass=\"x\">")
+    assert !template_has_h1("<h1class>")
+    assert basename_stem("docs/bones/scripts/index.html") == "index"
+    assert basename_stem("docs/.agentignore.html") == ".agentignore"
+    let untitled = frontmatter("---\ntemplate: x\n---\n", "fixture")?
+    assert doc_title(untitled, "docs/foo.html") == "foo"
+    let nulled = frontmatter("---\ntitle: \"null\"\n---\n", "fixture")?
+    assert doc_title(nulled, "docs/foo.html") == "foo"
+    let titled = frontmatter("---\ntitle: Real\n---\n", "fixture")?
+    assert doc_title(titled, "docs/foo.html") == "Real"
+}

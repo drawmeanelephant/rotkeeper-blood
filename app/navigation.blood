@@ -1,0 +1,261 @@
+namespace rk
+
+priv struct DocEntry {
+    priv path: str,
+    priv title: str,
+}
+
+priv struct DocNav {
+    priv before: str,
+    priv after: str,
+}
+
+priv struct Link {
+    priv prefix: str,
+    priv path: str,
+    priv text: str,
+    priv attrs: str,
+}
+
+priv fn doc_escape(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;")
+}
+
+priv fn uri_segment(s: str) -> str {
+    let out = ""
+    let hex = "0123456789ABCDEF"
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '.' || b == '_' || b == '~' {
+            out.push_byte(b & 127)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex.byte((b >> 4).to_u64()) & 127)
+            out.push_byte(hex.byte((b & 15).to_u64()) & 127)
+        }
+    }
+    out
+}
+
+priv fn url_path(path: str) -> str {
+    let parts: Vec<str> = []
+    for part in path.split("/") { parts.push(uri_segment(part)) }
+    std.text.join(parts, "/")
+}
+
+priv fn doc_link(link: Link) -> str {
+    "<a href=\"${link.prefix}${doc_escape(url_path(link.path))}\"${link.attrs}>${doc_escape(link.text)}</a>"
+}
+
+priv fn has_path(inventory: Vec<DocEntry>, path: str) -> bool {
+    for entry in inventory {
+        if entry.path == path { return true }
+    }
+    false
+}
+
+priv fn crumb(inventory: Vec<DocEntry>, page: str, link: Link) -> str {
+    if has_path(inventory, link.path) && link.path != page {
+        "<li>${doc_link(link)}</li>"
+    } else {
+        "<li>${doc_escape(link.text)}</li>"
+    }
+}
+
+priv fn doc_navigation(inventory: Vec<DocEntry>, page: str, title: str) -> DocNav {
+    let parts = page.split("/")
+    let prefix = std.text.repeat("../", parts.len() - 1)
+    let section = parts.get(0) ?? ""
+    let section_label = if section == "help" { "Help" } else { "Docs" }
+    let section_index = "${section}/index.html"
+    let pages: Vec<DocEntry> = []
+    for entry in inventory {
+        if entry.path.starts_with("${section}/") {
+            pages.push(DocEntry { path: entry.path.clone(), title: entry.title.clone() })
+        }
+    }
+    pages.sort_by(|a: DocEntry, b: DocEntry| -> std.Ordering {
+        let ai: u64 = if a.path == section_index { 0 } else { 1 }
+        let bi: u64 = if b.path == section_index { 0 } else { 1 }
+        if ai != bi { return if ai < bi { std.Ordering.Less } else { std.Ordering.Greater } }
+        std.text.cmp(a.path, b.path)
+    })
+    let pos: u64 = 0
+    for i in 0..pages.len() {
+        if pages[i].path == page { pos = i; break }
+    }
+    let before = "<nav class=\"rk-doc-breadcrumbs\" aria-label=\"Breadcrumb\">\n<ol>\n"
+    if has_path(inventory, "index.html") {
+        before.push(crumb(inventory, page, Link { prefix: prefix.clone(), path: "index.html", text: "Home", attrs: "" }))
+        before.push("\n")
+    }
+    if page != section_index {
+        before.push(crumb(inventory, page, Link { prefix: prefix.clone(), path: section_index.clone(), text: section_label.clone(), attrs: "" }))
+        before.push("\n")
+    }
+    let crumbs: Vec<str> = []
+    if parts.len() > 2 {
+        for i in 1..parts.len() - 1 {
+            let ancestor = "${std.text.join(parts.slice(0, i + 1), "/")}/index.html"
+            crumbs.push(crumb(inventory, page, Link { prefix: prefix.clone(), path: ancestor, text: parts.get(i) ?? "", attrs: "" }))
+        }
+    }
+    before.push(std.text.join(crumbs, "\n"))
+    before.push("\n<li aria-current=\"page\">${doc_escape(title)}</li>\n</ol>\n</nav>\n")
+    before.push("<details class=\"rk-doc-pages\">\n<summary>Browse ${section_label} pages</summary>\n")
+    before.push("<nav aria-label=\"${section_label} pages\">\n<ul>\n")
+    let items: Vec<str> = []
+    for entry in pages {
+        let attrs = if entry.path == page { " aria-current=\"page\"" } else { "" }
+        items.push("<li>${doc_link(Link { prefix: prefix.clone(), path: entry.path.clone(), text: entry.title.clone(), attrs: attrs })}</li>")
+    }
+    before.push(std.text.join(items, "\n"))
+    before.push("\n</ul>\n</nav>\n</details>\n")
+    let after = "<nav class=\"rk-doc-pagination\" aria-label=\"Previous and next pages\">\n<ul>\n"
+    if pages.len() > 1 {
+        let prev = (pos + pages.len() - 1) % pages.len()
+        let next = (pos + 1) % pages.len()
+        after.push("<li>${doc_link(Link { prefix: prefix.clone(), path: pages[prev].path.clone(), text: "Previous: ${pages[prev].title}", attrs: " rel=\"prev\"" })}</li>\n")
+        after.push("<li>${doc_link(Link { prefix: prefix.clone(), path: pages[next].path.clone(), text: "Next: ${pages[next].title}", attrs: " rel=\"next\"" })}</li>")
+    } else {
+        after.push("<li><span aria-disabled=\"true\">Previous</span></li>\n<li><span aria-disabled=\"true\">Next</span></li>")
+    }
+    after.push("\n</ul>\n</nav>\n")
+    DocNav { before: before, after: after }
+}
+
+priv fn is_space(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 11 || b == 12
+}
+
+priv fn lower(s: str) -> str {
+    let out = ""
+    for c: u32 in s.chars() {
+        std.text.push_char(mut out, std.text.lower_char(std.text.Char(c)))
+    }
+    out
+}
+
+priv fn plain(s: str) -> str {
+    let stripped = ""
+    let pos: u64 = 0
+    while pos < s.len() {
+        let lt = s.find_from("<", pos) ?? s.len()
+        stripped.push(s[pos..lt])
+        if lt == s.len() { break }
+        let gt = s.find_from(">", lt + 1) ?? s.len()
+        if gt == s.len() {
+            stripped.push(s[lt..s.len()])
+            break
+        }
+        pos = gt + 1
+    }
+    let out = ""
+    let pending = false
+    for c: u32 in stripped.chars() {
+        if c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12 {
+            pending = true
+        } else {
+            if pending && !out.is_empty() { out.push_byte(' ') }
+            std.text.push_char(mut out, std.text.Char(c))
+            pending = false
+        }
+    }
+    out
+}
+
+@derive(Copy)
+priv struct H1Span {
+    priv start: u64,
+    priv end: u64,
+}
+
+priv fn h1_open(s: str, from: u64) -> Option<H1Span> {
+    let i = from
+    while i + 3 < s.len() {
+        if s.byte(i) == '<' && (s.byte(i + 1) == 'h' || s.byte(i + 1) == 'H') && s.byte(i + 2) == '1' {
+            let next = s.byte(i + 3)
+            if next == '>' { return .Some(H1Span { start: i, end: i + 4 }) }
+            if is_space(next) {
+                let gt = s.find_from(">", i + 4) ?? s.len()
+                if gt < s.len() { return .Some(H1Span { start: i, end: gt + 1 }) }
+                return .None
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn h1_close(s: str, from: u64) -> Option<H1Span> {
+    let i = from
+    while i + 4 < s.len() {
+        if s.byte(i) == '<' && s.byte(i + 1) == '/' && (s.byte(i + 2) == 'h' || s.byte(i + 2) == 'H') && s.byte(i + 3) == '1' {
+            let j: u64 = i + 4
+            while j < s.len() && is_space(s.byte(j)) { j += 1 }
+            if j < s.len() && s.byte(j) == '>' { return .Some(H1Span { start: i, end: j + 1 }) }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn prepare_doc_body(body: str, title: str) -> str {
+    let target = lower(plain(doc_escape(title)))
+    let out = ""
+    let pos: u64 = 0
+    while pos < body.len() {
+        let open = h1_open(body, pos) ?? H1Span { start: body.len(), end: body.len() }
+        if open.start == body.len() {
+            out.push(body[pos..body.len()])
+            break
+        }
+        out.push(body[pos..open.start])
+        let opening = body[open.start..open.end].clone()
+        let close = h1_close(body, open.end) ?? H1Span { start: body.len(), end: body.len() }
+        if close.start == body.len() {
+            out.push(opening)
+            out.push(body[open.end..body.len()])
+            break
+        }
+        let text = body[open.end..close.start].clone()
+        pos = close.end
+        if lower(plain(text)) == target {
+            if lower(opening) != "<h1>" {
+                out.push("<span")
+                out.push(opening[3..opening.len()])
+                out.push("</span>")
+            }
+        } else {
+            out.push("<h2")
+            out.push(opening[3..opening.len()])
+            out.push(text)
+            out.push("</h2>")
+        }
+    }
+    out
+}
+
+priv fn template_has_h1(template: str) -> bool {
+    let i: u64 = 0
+    while i + 3 < template.len() {
+        if template.byte(i) == '<' && (template.byte(i + 1) == 'h' || template.byte(i + 1) == 'H') && template.byte(i + 2) == '1' {
+            let next = template.byte(i + 3)
+            if next == '>' || next == ' ' { return true }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn basename_stem(path: str) -> str {
+    let stem = if path.ends_with(".html") { path[0..path.len() - 5].clone() } else { path.clone() }
+    let slash = stem.rfind("/") ?? 0
+    if stem.contains("/") { stem[slash + 1..stem.len()].clone() } else { stem }
+}
+
+priv fn doc_title(page: Page, rel: str) -> str {
+    let title = page.fields.get("title") ?? ""
+    if title == "" || title == "null" { return basename_stem(rel) }
+    title
+}
