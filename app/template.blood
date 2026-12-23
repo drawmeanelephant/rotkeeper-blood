@@ -54,7 +54,7 @@ priv fn frontmatter(source: str, path: str) -> Page fails { Problem } {
 priv fn apply_soul(mut page: Page, soul: Page) {
     for key in ["title", "description", "author", "date", "palette", "template", "subtitle"] {
         let v = soul.fields.get(key) ?? ""
-        if v != "" { page.fields.insert(key.clone(), move v) }
+        if v != "" && v != "null" { page.fields.insert(key.clone(), move v) }
     }
 }
 

@@ -19,9 +19,9 @@ Bones hold system state, Home belongs to the author, and Output holds generated 
 Check a workflow off when it passes isolated tests with no external commands available. See the [compatibility matrix](COMPATIBILITY.md) for exact coverage.
 
 - [x] Discover crypt, busy and sterile layouts, parse YAML configuration and frontmatter, run a Markdown smoke test and report basic status.
-- [x] Preview Markdown through existing themes, rewrite links, copy assets and record selected pages. All 133 HTML body comparisons pass. Of 132 complete pages tested, 46 match.
-- [ ] **Next** — Restore [navigation and heading anchors](https://github.com/drawmeanelephant/rotkeeper-blood/issues/1) on the 86 differing docs and help pages.
-- [ ] Verify [private comments and Markdown boundaries](https://github.com/drawmeanelephant/rotkeeper-blood/issues/4) and [template and metadata behavior](https://github.com/drawmeanelephant/rotkeeper-blood/issues/5).
+- [x] Preview Markdown through existing themes, rewrite links, copy assets and record selected pages. All 133 HTML body comparisons pass. All 132 complete pages match the reference on an equivalent source inventory; 47 match the full 137-page reference build, with the other 85 docs pages differing only by the three excluded docs pages in the reference navigation inventory.
+- [x] Restore [navigation and heading anchors](https://github.com/drawmeanelephant/rotkeeper-blood/issues/1) on the 86 differing docs and help pages.
+- [ ] **Next** — Verify [private comments and Markdown boundaries](https://github.com/drawmeanelephant/rotkeeper-blood/issues/4) and [template and metadata behavior](https://github.com/drawmeanelephant/rotkeeper-blood/issues/5).
 - [ ] Finish [asset checksums and mirroring](https://github.com/drawmeanelephant/rotkeeper-blood/issues/2) and [safe stale-page cleanup](https://github.com/drawmeanelephant/rotkeeper-blood/issues/3).
 - [ ] Support [init and new](https://github.com/drawmeanelephant/rotkeeper-blood/issues/6) and complete [configuration, preflight and status reports](https://github.com/drawmeanelephant/rotkeeper-blood/issues/7).
 - [ ] Port [scan and glue](https://github.com/drawmeanelephant/rotkeeper-blood/issues/8), [links and accessibility audits](https://github.com/drawmeanelephant/rotkeeper-blood/issues/9), and [book, DIP, autopsy and showcase](https://github.com/drawmeanelephant/rotkeeper-blood/issues/11).
