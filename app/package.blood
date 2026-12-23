@@ -1,0 +1,6 @@
+Package {
+    name: "rk"
+    src: "."
+    entry: "rk.main"
+    deps: [Dep { name: "md" }, Dep { name: "yaml" }]
+}

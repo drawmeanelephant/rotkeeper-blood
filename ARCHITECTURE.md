@@ -1,0 +1,15 @@
+# Reference and boundaries
+
+* Rotkeeper df9918a323832e0c63de133557b874d31d1fe4c6, site version 0.10.0.
+* Oliver 1.3.1 c7499cc50c33fb379c7292619075f431b88201f2, test oracle only.
+* Blood sources 65f0680bede8952f5e9ae001df9446efc284dfcc. Compiler 0.0.19 #54f5e63e, std store #c0ae8ad1, installed arm64 macOS binary SHA-256 32d3a8daea9302f9bef714a485a422583c6639af40398ab4aebd96c79e736ca8. The installed toolchain and source checkout have distinct revisions.
+
+## Reference lifecycle
+
+rotkeeper.sh routes to rc-render. rc-utils boots rc-env, checks the path cache against physical root and layout, resolves theme_registry.default ahead of default_template, and probes Oliver with configured extensions. Discovery uses NUL-delimited names, rejects tabs/newlines and duplicate output stems. Oliver plan assigns relative HTML names, depth prefixes and sidecars. Only marked trees allow stale pruning. Assets mirror separately and receive a checksum ledger.
+
+The batch adapter reads metadata from source and soul, overlays nonempty sidecar fields, chooses page template before site default and confines it to templates. Extension determines Textile/Cooklang before the site input default. Page profile precedes site profile. The adapter removes YAML, renders the body, collects warnings, adds docs/help heading anchors and navigation from the current plan, joins tags and ordered asset metadata and injects the site version. Oliver wrap evaluates conditionals, escapes metadata and inserts body and assets_root literally. Site navigation fills a separate HTML slot. Successful pages enter bones/manifest.txt via Oliver. Errors propagate through batch diagnostics and logs.
+
+## Blood candidates inspected
+
+pkg/md (apps/bmd) provides CommonMark, GFM and plain HTML. CommonMark allows literal tasks but lacks pipe tables. pkg/yaml provides a node tape with strict duplicate checking available. std/json and apps/bjq cover JSON. std/text, Vec.sort and std/sys filesystem primitives cover routine filters, ordering and traversal. apps/bawk2, bsed, bsort, bfd and bgrep demonstrate larger tools. pkg/walk includes ignore rules and platform FFI. pkg/regex and pkg/diff (apps/bdiff) are candidates for audits and comparison. apps/bhash uses unaudited std hash/crypto. pkg/tar and pkg/zip provide codecs, std/compress includes deflate. pkg/watch uses OS backends. pkg/xml scans XML tokens. std/cli, std/test and compiler test seeds cover arguments, temporary fixtures and randomized tests. Presence was checked in source. Only linked packages are build-verified.
