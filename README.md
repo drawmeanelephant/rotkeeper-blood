@@ -2,7 +2,7 @@
 
 [![Native checks](https://github.com/drawmeanelephant/rotkeeper-blood/actions/workflows/native.yml/badge.svg)](https://github.com/drawmeanelephant/rotkeeper-blood/actions/workflows/native.yml)
 
-**Rotkeeper Blood** is a native reimplementation of [Rotkeeper](https://github.com/drawmeanelephant/rotkeeper) in [Blood](https://blood-lang.org/). It renders Markdown sites offline through existing Rotkeeper themes. The development binary supports `preflight`, `status` and `render`. Mixed-format builds and most operational commands are still in development.
+**Rotkeeper Blood** is a native reimplementation of [Rotkeeper](https://github.com/drawmeanelephant/rotkeeper) in [Blood](https://blood-lang.org/). It renders Markdown sites offline through existing Rotkeeper themes. The development binary supports `preflight`, `status` and `render`. Sites that require other formats or most operational commands still need the original implementation.
 
 [Roadmap](ROADMAP.md) · [Compatibility](COMPATIBILITY.md) · [Milestones](https://github.com/drawmeanelephant/rotkeeper-blood/milestones) · [Contributing](CONTRIBUTING.md)
 
@@ -10,44 +10,44 @@
 
 Bones hold system state, Home belongs to the author, and Output holds generated pages.
 
-## When can Blood replace Rotkeeper?
+## When can Blood replace Bash?
 
-**Today you can preview Markdown sites without external tools.** The binary runs with an empty executable search path. Keep the original dispatcher for full publishing and operations. Blood never falls back to a shell command.
+**For Markdown previews, it already can.** Rotkeeper stays the publishing system. Blood replaces the Bash dispatcher and its pipelines one workflow at a time. The goal is one offline executable that uses Blood libraries directly. We leave general-purpose Unix utilities to upstream Blood. We don’t build shims, invoke Blood CLI tools or fall back to Bash.
 
-### Verified in Blood
+### Rotkeeper workflows
 
-- [x] **Bash, find, sort and stat** — Dispatch `preflight`, `status` and `render`, discover the site and walk files in deterministic order across all three layouts.
-- [x] **yq and jq** — Read configuration and frontmatter with `pkg/yaml` and emit status JSON with `std.json`.
-- [x] **Oliver and awk** — Render with `pkg/md` and native link rewriting. All 133 reference Markdown bodies match byte for byte in HTML mode, including link order.
-- [x] **Oliver wrap and rsync** — Apply existing themes to 132 selected pages and copy all 30 assets byte for byte using Blood filesystem operations.
+Check a workflow off when it passes isolated tests with no external commands available. See the [compatibility matrix](COMPATIBILITY.md) for exact coverage.
 
-**Next up · [Docs and help navigation](https://github.com/drawmeanelephant/rotkeeper-blood/issues/1).** Only 46 of those 132 complete pages match. The other 86 need the navigation and heading processing that the original adapter adds around the Markdown body.
+- [x] Discover crypt, busy and sterile layouts, parse YAML configuration and frontmatter, run a Markdown smoke test and report basic status.
+- [x] Preview Markdown through existing themes, rewrite links, copy assets and record selected pages. All 133 HTML body comparisons pass. Of 132 complete pages tested, 46 match.
+- [ ] **Next** — Restore [navigation and heading anchors](https://github.com/drawmeanelephant/rotkeeper-blood/issues/1) on the 86 differing docs and help pages.
+- [ ] Verify [private comments and Markdown boundaries](https://github.com/drawmeanelephant/rotkeeper-blood/issues/4) and [template and metadata behavior](https://github.com/drawmeanelephant/rotkeeper-blood/issues/5).
+- [ ] Finish [asset checksums and mirroring](https://github.com/drawmeanelephant/rotkeeper-blood/issues/2) and [safe stale-page cleanup](https://github.com/drawmeanelephant/rotkeeper-blood/issues/3).
+- [ ] Support [init and new](https://github.com/drawmeanelephant/rotkeeper-blood/issues/6) and complete [configuration, preflight and status reports](https://github.com/drawmeanelephant/rotkeeper-blood/issues/7).
+- [ ] Port [scan and glue](https://github.com/drawmeanelephant/rotkeeper-blood/issues/8), [links and accessibility audits](https://github.com/drawmeanelephant/rotkeeper-blood/issues/9), and [book, DIP, autopsy and showcase](https://github.com/drawmeanelephant/rotkeeper-blood/issues/11).
+- [ ] Verify [pack, release and bump](https://github.com/drawmeanelephant/rotkeeper-blood/issues/10), [test and smoke](https://github.com/drawmeanelephant/rotkeeper-blood/issues/12), and [standalone installation](https://github.com/drawmeanelephant/rotkeeper-blood/issues/16) across supported layouts.
 
-<details>
-<summary><strong>Remaining cutover checklist by tool and workflow</strong></summary>
+### Which Unix tools are missing in Blood?
 
-### Publishing
+These are gaps in the [pinned Blood app inventory](https://github.com/anomalyco/blood/tree/65f0680bede8952f5e9ae001df9446efc284dfcc/apps). An empty box means there’s no dedicated equivalent in that checkout. **None of these CLI tools is required to ship Rotkeeper Blood.** Check a box only after verifying an upstream app against the relevant behavior.
 
-- [ ] Replace the remaining awk and jq page processing with [breadcrumbs, indexes and heading anchors](https://github.com/drawmeanelephant/rotkeeper-blood/issues/1). Compare all 132 complete HTML pages.
-- [ ] Finish Oliver compatibility for [Markdown extensions and private comments](https://github.com/drawmeanelephant/rotkeeper-blood/issues/4) and [metadata, templates and sidecars](https://github.com/drawmeanelephant/rotkeeper-blood/issues/5).
-- [ ] Replace rsync and sha256sum/shasum with [native asset mirroring and checksums](https://github.com/drawmeanelephant/rotkeeper-blood/issues/2). Reconcile [manifests and stale pages](https://github.com/drawmeanelephant/rotkeeper-blood/issues/3) without deleting unowned files.
-- [ ] Replace Oliver’s [Textile](https://github.com/drawmeanelephant/rotkeeper-blood/issues/13) and [Cooklang](https://github.com/drawmeanelephant/rotkeeper-blood/issues/14) readers and validate [XHTML output](https://github.com/drawmeanelephant/rotkeeper-blood/issues/15). Build all 137 pages without `--page`.
+- [ ] **YAML queries and edits** — `yq`. Rotkeeper already reads YAML through `pkg/yaml`. Config edits still need testing.
+- [ ] **Directory synchronization** — `rsync`. Native file copies work. Checksums, deletion rules and ownership checks remain.
+- [ ] **Archive tools** — `tar`, `gzip`, `zip`, `unzip`, `zipinfo`. Blood provides `pkg/tar`, `std/compress/gzip` and `pkg/zip`.
+- [ ] **XML validation** — `xmllint`. Evaluate `pkg/xml` for the validation XHTML needs.
+- [ ] **Text and byte operations** — `cut`, `tr`, `uniq`, `head`, `tail`, `tee`, `cmp`.
+- [ ] **File operations** — `ls`, `stat`, `cp`, `mv`, `rm`, `mkdir`, `rmdir`, `touch`, `ln`, `chmod`, `mktemp`.
+- [ ] **Paths** — `dirname`, `basename`, `realpath`, `readlink`. Rotkeeper already checks path components and rejects symlinks.
+- [ ] **Environment and time** — `env`, `uname`, `date`, `sleep`.
+- [ ] **Git operations** — `git`. Blood’s `pkg/git` supports local inspection only.
 
-### Authoring and operations
+Blood already ships related apps for search, filtering, sorting, checksums and comparisons, including `bfd`, `bgrep`, `bawk2`, `bsed`, `bjq`, `bsort`, `bwc`, `bdu`, `bhash`, `bbat` and `bdiff`. Their flag compatibility varies.
 
-- [ ] Replace Bash and yq setup scripts with [non-destructive init and new](https://github.com/drawmeanelephant/rotkeeper-blood/issues/6). Complete [configuration, preflight and status reports](https://github.com/drawmeanelephant/rotkeeper-blood/issues/7).
-- [ ] Replace find, grep, sed and awk pipelines with [manifest scans and index generation](https://github.com/drawmeanelephant/rotkeeper-blood/issues/8) and [book, DIP, autopsy and showcase](https://github.com/drawmeanelephant/rotkeeper-blood/issues/11).
-- [ ] Replace embedded Python with [native link and accessibility audits](https://github.com/drawmeanelephant/rotkeeper-blood/issues/9). Compare broken links, anchors, CSS findings and exit codes.
-- [ ] Replace tar, gzip, zip and zipinfo in [pack, release and bump](https://github.com/drawmeanelephant/rotkeeper-blood/issues/10). Evaluate Blood’s archive and compression libraries and verify archive contents and version changes.
+### What if an Oliver feature never comes over?
 
-### Switch the default executable
+A Markdown site can switch once its own workflows pass. **Cooklang support is undecided and may never ship.** We’ll evaluate [recipes](https://github.com/drawmeanelephant/rotkeeper-blood/issues/14) and Oliver-specific extensions individually. [Textile](https://github.com/drawmeanelephant/rotkeeper-blood/issues/13) and [XHTML](https://github.com/drawmeanelephant/rotkeeper-blood/issues/15) are separate follow-up work. The 137-page reference build measures coverage. It does not define release readiness.
 
-- [ ] Replace the Bash [test and smoke harness](https://github.com/drawmeanelephant/rotkeeper-blood/issues/12) for end users. Verify dry runs, failure behavior and author-file preservation in crypt, busy and sterile.
-- [ ] [Verify standalone releases](https://github.com/drawmeanelephant/rotkeeper-blood/issues/16) on supported platforms. Install as `rotkeeper`, run offline against unchanged sites and check for child processes.
-
-Check off a task when the native path passes its fixtures without spawning external tools. Update this list and the [compatibility matrix](COMPATIBILITY.md) together. Blood CLI tools such as `bmd`, `bawk` and `bjq` are implementation references. The binary uses libraries directly.
-
-</details>
+For now, keep using the original pipeline for sites that require unsupported formats. An unfiltered native build rejects those inputs before publishing. Use `--page` for an explicit preview. See [how we decide what to support](ROADMAP.md#renderer-scope).
 
 ## Development requirements
 

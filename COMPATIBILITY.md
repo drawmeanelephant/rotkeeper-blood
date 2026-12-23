@@ -46,6 +46,17 @@ On macOS arm64, make differential exports pinned reference trees. The native pro
 * All 30 asset files match byte for byte. The native ledger contains exactly the selected page paths on a clean build. The reference has five additional pages from two Textile files, two Cooklang files and docs/xhtml-profile.md.
 * Three synthetic layouts exercise nested discovery, dry-run isolation, repeated publication, binary assets, sidecars, JSON status, template traversal, dangling file links, redirected output directories and failed comment stripping. The original harness was run in removed-command mode only.
 
+## Renderer scope decisions
+
+| Capability | Status | Effect on existing sites |
+|---|---|---|
+| Markdown to HTML | Supported preview | See the verified slice above for page differences. |
+| Cooklang | Undecided, potentially out of scope | The two reference recipes require the original pipeline. |
+| Textile and XHTML | Separate follow-up work | Two Textile files and one XHTML page currently prevent a full build even without recipes. |
+| Oliver-specific extensions beyond comments, callouts and highlights | Unsupported, evaluated individually | Unrecognized configured extensions fail during loading. No automatic Oliver fallback. |
+
+The reference inventory remains the comparison baseline. A feature can stay unsupported indefinitely without blocking releases for sites that do not use it.
+
 ## Remaining differences
 
 * The CLI uses the development version. Templates use the site's version file. Root discovery follows the working directory. There is no renderer override, shell environment emulation, disk log, script audit or Git probe. Native preflight checks the default format and smoke-renders in memory. It does not certify that every source can be published.
