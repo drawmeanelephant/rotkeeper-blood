@@ -1,0 +1,40 @@
+namespace rk
+
+test "links preserve query and fragments and skip remote URLs and code" {
+    assert destination("../x.md?q=1#two") == "../x.html?q=1#two"
+    assert destination("https://host/x.md") == "https://host/x.md"
+    assert destination("//host/x.md") == "//host/x.md"
+    assert destination("x.html?a.md") == "x.html?a.md"
+    assert markdown("[x](x.md) `[x](x.md)`", [])? == "<p><a href=\"x.html\">x</a> <code>[x](x.md)</code></p>\n"
+}
+
+test "private ranges are stripped before rendering or fail closed" {
+    let ext: Vec<str> = ["comments"]
+    assert markdown("a %%secret\n\n# hidden%% b", ext)? == "<p>a  b</p>\n"
+    assert (try markdown("%%hidden", ext)).is_err()
+    assert markdown("%%plain%%", [])?.contains("%%plain%%")
+}
+
+test "foldable callout and code boundaries match Oliver" {
+    let ext: Vec<str> = ["callouts", "highlights"]
+    let got = markdown("> [!note]+ Test\n> ==hello== `==literal==`", ext)?
+    assert got == "<div class=\"callout callout-note callout-fold-open\">\n<div class=\"callout-title\">Test</div>\n<p><mark>hello</mark> <code>==literal==</code></p>\n</div>\n"
+}
+
+test "tables retain literal task items" {
+    let html = markdown("| A | B |\n| --- | --- |\n| 1 | 2 |\n\n- [x] keep\n- [ ] next", [])?
+    assert html.contains("<table>") && html.contains("[x] keep") && html.contains("[ ] next")
+}
+
+test "literal delimiter examples cannot consume adjacent paragraphs" {
+    assert redact("Use `%%` here.\n\nPublic text.\n\nAnother `%%`.", true)? == "Use `%%` here.\n\nPublic text.\n\nAnother `%%`."
+}
+
+test "inline and fenced code are literal but comments outside are private" {
+    let text = "`%%example%%` %%secret%%\n\n```md\n%%literal%%\n```\n%%hidden%%"
+    let html = markdown(text, ["comments"])?
+    assert html.contains("%%example%%") && html.contains("%%literal%%")
+    assert !html.contains("secret") && !html.contains("hidden")
+    assert redact("%%private `code`%%", true)? == ""
+    assert redact("`%%metadata%%`", false)? == "``"
+}

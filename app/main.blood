@@ -11,17 +11,21 @@ priv fn parse(text: str, path: str) -> yaml.Doc fails { Problem } {
 }
 
 priv const VERSION: str = "rotkeeper-blood v0.1.0-dev\n"
-priv const HELP: str = "Rotkeeper Blood · tend the necropolis\nUsage: rotkeeper-blood <command> [--dry-run] [--verbose]\n  preflight            Check site and native renderer\n  status [--short|--json]  Inspect content and output\n  help | --version\n"
+priv const HELP: str = "Rotkeeper Blood · tend the necropolis\nUsage: rotkeeper-blood <command> [--dry-run] [--verbose]\n  preflight            Check site and native renderer\n  status [--short|--json]  Inspect content and output\n  render [--page PATH]  Build all or select content-relative Markdown (repeatable)\n  help | --version\n"
 
 priv fn run(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
     let cmd = args.get(0) ?? "help"
     if cmd == "help" || cmd == "-h" || cmd == "--help" { return HELP }
     if cmd == "-v" || cmd == "--version" { return VERSION }
-    if cmd != "status" && cmd != "preflight" {
+    if cmd != "status" && cmd != "preflight" && cmd != "render" {
         if cmd == "cleanup" || cmd == "ingest" || cmd == "sync-inbox" || cmd == "reseed" { fail error("The '$cmd' command has been permanently removed.") }
         fail error("unknown or unimplemented command: $cmd (run rotkeeper-blood help)")
     }
+    let selection: Vec<str> = []
+    let value = false
     for i in 1..args.len() {
+        if value { selection.push(args[i].clone()); value = false; continue }
+        if cmd == "render" && args[i] == "--page" { value = true; continue }
         let flag = args[i]
         if flag == "-h" || flag == "--help" { return HELP }
         if flag == "-v" || flag == "--version" { return VERSION }
@@ -29,13 +33,15 @@ priv fn run(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio } fails { P
         if cmd == "status" && (flag == "--json" || flag == "--short") { continue }
         fail error("unsupported $cmd option: $flag")
     }
+    if value { fail error("--page needs a content-relative Markdown path") }
     if args.contains("--short") && args.contains("--json") { fail error("choose --short or --json") }
     let s = load(discover()?)?
     if args.contains("--verbose") { std.sys.Stdio.eprintln("[INFO] ${s.root} · ${s.dirs.style} · ${s.theme}") }
     if cmd == "status" { return status(s, args.contains("--short"), args.contains("--json"))? }
     if s.format != "markdown" || s.profile != "html" { fail error("only input_format markdown and render_profile html are implemented") }
+    if cmd == "render" { return render(s, selection, args.contains("--dry-run"), args.contains("--verbose"))? }
     if args.contains("--dry-run") { return "[DRY-RUN] Would smoke-test native Markdown → HTML\n" }
-    if md.to_html_with("# Rotkeeper", md.Options.commonmark()) != "<h1>Rotkeeper</h1>\n" { fail error("native Markdown smoke render failed") }
+    if markdown("# Rotkeeper", s.extensions)? != "<h1>Rotkeeper</h1>\n" { fail error("native Markdown smoke render failed") }
     "† Native Markdown → HTML ready · ${s.dirs.style} · ${s.theme}\n"
 }
 

@@ -1,0 +1,110 @@
+namespace rk
+
+priv fn page_html(s: Site, name: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let stem = name[0..name.len() - 3].clone()
+    let page = frontmatter(read("${s.root}/${s.dirs.content}/$name")?, name)?
+    let soul = "bones/meta/$stem.soul.md"
+    if inspect(s.root, soul)? is .Some(.File) {
+        apply_soul(mut page, frontmatter(read("${s.root}/$soul")?, soul)?)
+    }
+    let profile = page.fields.get("render_profile") ?? s.profile
+    if profile != "html" && profile != "" { fail error("unsupported render_profile '$profile', expected html") }
+    let theme = page.fields.get("template") ?? ""
+    if theme == "" { theme = s.theme.clone() }
+    let path = "${s.dirs.themes}/$theme"
+    if !(inspect(s.root, path)? is .Some(.File)) { fail error("template not found: $path") }
+    let template = read("${s.root}/$path")?
+    for key in page.collections {
+        if template.contains("$$${key}$$") || template.contains("$$if(${key})$$") { fail error("unsupported collection token: $key") }
+    }
+    for key in ["title","description","author","date","subtitle","tags","palette","asset_meta","warnings","navigation"] {
+        if !page.fields.contains(key) { page.fields.insert(key.clone(), "") }
+    }
+    page.fields.insert("version", s.version.clone())
+    let prefix = ""
+    for i in 0..name.len() { if name.byte(i) == '/' { prefix.push("../") } }
+    if prefix == "" { prefix = "./" }
+    let slot = "<site-nav></site-nav>"
+    let nav = if template.contains(slot) { navigation(s.config, prefix)? } else { slot.clone() }
+    if s.extensions.contains("comments") {
+        let cleaned: Map<str, str> = Map.new()
+        for k in page.fields.keys_view() { cleaned.insert(k.clone(), redact(page.fields.get(k) ?? "", false)?) }
+        page.fields = move cleaned
+    }
+    let body = markdown(page.body, s.extensions)?
+    let html = wrap(template, page.fields, body, "${prefix}assets/")?
+    if nav != slot {
+        html = html.replace(slot, nav)
+        if !html.ends_with("\n") { html.push("\n") }
+    }
+    html
+}
+
+priv fn check_target(root: str, path: str) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if inspect(root, path)? is .Some(.Dir) { fail error("expected file, found directory: $path") }
+}
+
+priv fn publish(root: str, path: str, bytes: [u8]) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    check_target(root, path)?
+    let full = "$root/$path"
+    let parent = std.path.parent(full) ?? ""
+    std.sys.Fs.make_dir_all(parent)?
+    std.sys.Fs.write_atomic(full, bytes)?
+}
+
+priv fn render(s: Site, selection: Vec<str>, dry: bool, verbose: bool) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let l = s.dirs
+    let base = "${s.root}/${l.content}"
+    let sources = files(base)?
+    for requested in selection {
+        if !relative(requested) || !requested.ends_with(".md") || !sources.contains(requested) { fail error("expected an existing Markdown path under ${l.content}: $requested") }
+    }
+    let pages: Map<str, str> = Map.new()
+    let manifest = "bones/manifest.txt"
+    check_target(s.root, manifest)?
+    let ledger = if std.sys.Fs.exists("${s.root}/$manifest")? { read("${s.root}/$manifest")? } else { "" }
+    let entries = ledger.lines()
+    if ledger != "" && !ledger.ends_with("\n") { ledger.push("\n") }
+    let warned = false
+    for name in sources {
+        if !selection.is_empty() && !selection.contains(name) { continue }
+        if name.ends_with(".textile") || name.ends_with(".cook") { fail error("$name: unsupported input, select a Markdown file with --page") }
+        if !name.ends_with(".md") { continue }
+        if !warned && (name.starts_with("docs/") || name.starts_with("help/")) {
+            std.sys.Stdio.eprintln("[WARN] Preview only: docs/help navigation and heading anchors are not implemented")
+            warned = true
+        }
+        let stem = name[0..name.len() - 3].clone()
+        let target = "${l.output}/$stem.html"
+        if name.starts_with("assets/") || sources.contains("$stem.textile") || sources.contains("$stem.cook") { fail error("output collision: $target") }
+        check_target(s.root, target)?
+        if verbose || dry { std.sys.Stdio.eprintln("[PLAN] $name → $target") }
+        let html = page_html(s, name) catch {
+            Problem { message } => fail error("$name: $message"),
+            e => fail e,
+        }
+        if !entries.contains(target) { ledger.push("$target\n") }
+        pages.insert(move target, move html)
+    }
+    if pages.is_empty() { fail error("no Markdown sources in $base") }
+    let assets: Vec<str> = []
+    let asset_dir = "${s.root}/${l.assets}"
+    if std.sys.Fs.exists(asset_dir)? {
+        for name in files(asset_dir)? {
+            if name == ".DS_Store" || name.ends_with("/.DS_Store") { continue }
+            check_target(s.root, "${l.output}/assets/$name")?
+            assets.push(name.clone())
+        }
+    }
+    if dry { return "[DRY-RUN] ${pages.len()} pages, ${assets.len()} assets, no writes\n" }
+    for name in assets {
+        let bytes = std.sys.Fs.read("$asset_dir/$name")?
+        publish(s.root, "${l.output}/assets/$name", bytes.view_of())?
+    }
+    for target in pages.keys_view() {
+        let .Some(html) = pages.get_view(target) else { fail error("missing planned page: $target") }
+        publish(s.root, target, html)?
+    }
+    publish(s.root, manifest, ledger)?
+    "† Reanimated ${pages.len()} tombs · ${assets.len()} assets · ${l.output}/\n"
+}

@@ -1,12 +1,12 @@
 # Dispatcher matrix
 
-Reference mapping is rc-<command>.sh under bones/scripts. All commands share Bash, rc-utils, rc-env, version and configuration handling. Help and version bypass site operations. No separate config, environment or archive dispatcher exists.
+Reference mapping is `rc-<command>.sh` under bones/scripts. All commands share Bash, rc-utils, rc-env, version and configuration handling. Help and version bypass site operations. No separate config, environment or archive dispatcher exists.
 
 | Command | Reference work and distinctive dependencies | Native |
 |---|---|---|
 | init | yq path cache, layout, sample, assets/render/scan chain | pending |
 | new | yq, scaffold source and optional soul | pending |
-| render | find, Oliver plan/meta/render/wrap/manifest, yq, jq, awk, assets | pending |
+| render | find, Oliver plan/meta/render/wrap/manifest, yq, jq, awk, assets | native HTML preview, repeatable --page, dry-run |
 | preflight | Oliver discovery and live extension probe | native Markdown smoke, dry-run |
 | status | Git, stat, find, jq, yq, content and freshness | native counts, freshness and config, short and JSON. No Git, script, binder or archive sections |
 | assets | rsync, sort, SHA-256 and YAML ledger | pending |
@@ -34,3 +34,21 @@ The supplied bmd baseline (44 identical bodies, 89 different, 18 link difference
 ## Shell dependency inventory
 
 In addition to the command-specific tools above, shared bootstrap, scripts, adapter, fallback and fixture paths use bash, env, uname, dirname, basename, realpath/readlink (-m), find/gfind, stat (GNU/BSD), mktemp, mkdir, touch, chmod, cp, mv, ln, rm, rmdir, cat, tee, date, sleep, du, ls, awk/gawk, grep, sed, tr, cut, head, tail, wc, sort, uniq, cmp, diff, sha256sum/shasum, unzip and the optional bawk/bjq switch. jq and yq are separate dependencies. Python 3 is embedded in both audits and site assertions. The auxiliary installer can use sudo, apt-get, timeout, brew, curl/wget, install, Git and Zig. This is a static inventory of command paths, including conditional tools, not a runtime requirement list for the binary.
+
+The separate rotatui.sh front end uses gum and optionally glow, skate and jq. It is outside the dispatcher. The Bats glue tests are separate from rc-test.
+
+## Verified slice
+
+On macOS arm64, make differential exports pinned reference trees. The native process runs with PATH set to /nonexistent. The body test strips leading YAML from each source and compares HTML through a body-only template with direct Oliver rendering using comments, callouts and highlights. This isolates conversion from profile selection and all adapter logic.
+
+* 133 of 133 Markdown HTML fragments match byte for byte. Ordered href/src sequences match on every fragment.
+* 132 complete pages use the actual configuration, templates and source files. 46 match byte for byte, including index, 404 and all selected pages outside docs/help. The 86 other pages lack the adapter's documentation navigation and heading processing.
+* All 30 asset files match byte for byte. The native ledger contains exactly the selected page paths on a clean build. The reference has five additional pages from two Textile files, two Cooklang files and docs/xhtml-profile.md.
+* Three synthetic layouts exercise nested discovery, dry-run isolation, repeated publication, binary assets, sidecars, JSON status, template traversal, dangling file links, redirected output directories and failed comment stripping. The original harness was run in removed-command mode only.
+
+## Remaining differences
+
+* The CLI uses the development version. Templates use the site's version file. Root discovery follows the working directory. There is no renderer override, shell environment emulation, disk log, script audit or Git probe. Native preflight checks the default format and smoke-renders in memory. It does not certify that every source can be published.
+* YAML duplicate keys, unknown layouts, missing registry files and noncanonical path caches fail strictly. The shell sometimes warns and falls back. Only comments, highlights and callouts are accepted as extensions. Code span handling, tilde fences, complex callout nesting, table detection, GFM autolinks, literal footnotes, raw HTML and cross-element highlights require broader fixtures. Unclosed private comments fail publication. A matching corpus does not guarantee arbitrary Markdown equivalence.
+* Themes support scalar custom fields, tags, asset_meta and single-level conditionals. Referenced custom collections and nested conditionals fail. The inline navigation slot works. Documentation landmarks, section indexes, title normalization and heading IDs remain open. Rendering docs/help emits a warning.
+* The native ledger appends unique new paths in sorted discovery order. No stale pruning, ownership marker, checksum archive, incremental cache or asset deletion is implemented. Reports, archives, all remaining dispatcher operations, benchmark results and cross-platform release verification are pending.

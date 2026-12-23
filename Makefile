@@ -15,3 +15,9 @@ vendor/$(BLOOD_REV):
 	git -C "$(BLOOD_SRC)" archive $(BLOOD_REV) pkg/ansi pkg/md pkg/yaml LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt > vendor/packages.tar
 	tar xf vendor/packages.tar -C vendor
 	touch $@
+
+.PHONY: integration differential
+integration: build
+	python3 tests/integration.py
+differential: build
+	DIFFERENTIAL=1 python3 tests/integration.py

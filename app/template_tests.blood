@@ -1,0 +1,16 @@
+namespace rk
+
+test "frontmatter lists, asset ordering and arbitrary escaped variables" {
+    let page = frontmatter("---\r\ncustom: '<&>'\r\ntags: [a, b]\r\nasset_meta: {license: MIT, tracked: secret, name: site}\r\n---\r\n# Body", "fixture")?
+    assert page.body == "# Body"
+    assert (page.fields.get("asset_meta") ?? "") == "site — MIT"
+    let result = wrap(r"$if(custom)$$custom$ $tags$$endif$$if(date)$bad$endif$$unknown$ $body$", page.fields, r"<p>$custom$</p>", "./assets/")?
+    assert result == r"&lt;&amp;&gt; a, b$unknown$ <p>$custom$</p>"
+}
+
+test "sidecar fields and malformed header" {
+    let page = frontmatter("---\ntitle: source\n---\nbody", "page")?
+    apply_soul(mut page, frontmatter("---\ntitle: override\n---", "soul")?)
+    assert (page.fields.get("title") ?? "") == "override"
+    assert (try frontmatter("---\nsecret", "page")).is_err()
+}

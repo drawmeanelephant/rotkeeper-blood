@@ -13,3 +13,21 @@ The batch adapter reads metadata from source and soul, overlays nonempty sidecar
 ## Blood candidates inspected
 
 pkg/md (apps/bmd) provides CommonMark, GFM and plain HTML. CommonMark allows literal tasks but lacks pipe tables. pkg/yaml provides a node tape with strict duplicate checking available. std/json and apps/bjq cover JSON. std/text, Vec.sort and std/sys filesystem primitives cover routine filters, ordering and traversal. apps/bawk2, bsed, bsort, bfd and bgrep demonstrate larger tools. pkg/walk includes ignore rules and platform FFI. pkg/regex and pkg/diff (apps/bdiff) are candidates for audits and comparison. apps/bhash uses unaudited std hash/crypto. pkg/tar and pkg/zip provide codecs, std/compress includes deflate. pkg/watch uses OS backends. pkg/xml scans XML tokens. std/cli, std/test and compiler test seeds cover arguments, temporary fixtures and randomized tests. Presence was checked in source. Only linked packages are build-verified.
+
+## Native implementation
+
+The dispatcher obtains arguments through std.os.args in a Host layer. Application helpers request Fs and Stdio only where used. Problem carries domain errors. The CLI translates these and filesystem errors into stderr diagnostics and exit 1. Help, version and successful commands exit 0. Verbose logs go to stderr. There are no subprocess calls.
+
+Site discovery starts at the physical working directory and ascends to bones/config/rotkeeper.yaml. The typed Layout derives these roots independently of serialized paths.
+
+| Style | Content | Themes | Assets | Output |
+|---|---|---|---|---|
+| crypt | home/content | bones/templates | home/assets | output |
+| busy | home/content | templates | assets | output |
+| sterile | src/content | config/templates | src/assets | dist |
+
+All layouts retain bones/config, bones/meta, bones/logs, bones/reports and bones/archive. The names meta and archive follow rc-env. The native program checks relative components and inspects each existing entry without following links. Cache values never supply write paths. Symlinks and special files are rejected. The checks assume a stable local tree, without concurrent directory swaps.
+
+A sorted filesystem walk drives both the status counters and the render plan. Each page reads YAML, applies soul overrides and validates its template. Markdown uses CommonMark by default and GFM for detected pipe tables. The renderer removes private spans before Markdown and verifies surviving literal delimiters against escaped HTML code regions. It rewrites anchor destinations and applies opt-in callouts and highlights. Template values enter a single interpolation pass. The site navigation slot is handled separately.
+
+The renderer holds all planned pages in memory, validates asset and page destinations, then publishes assets, pages and finally the ledger. Writes replace individual files atomically. A disk error during publication can leave a partially updated site. No transaction spans the whole build. Source trees must be trusted. Raw HTML and URL schemes are permitted for compatibility.

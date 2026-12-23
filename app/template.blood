@@ -1,0 +1,117 @@
+namespace rk
+
+priv fn escape(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+priv struct Page {
+    priv fields: Map<str, str> = Map.new(),
+    priv collections: Vec<str> = [],
+    priv body: str = "",
+}
+
+priv fn frontmatter(source: str, path: str) -> Page fails { Problem } {
+    let text = source.replace("\r\n", "\n")
+    if !text.starts_with("---\n") { return Page { body: move text } }
+    let padded = "$text\n"
+    let end = padded.find_from("\n---\n", 3) ?? padded.len()
+    if end == padded.len() { fail error("$path: missing closing frontmatter delimiter") }
+    let page = Page {}
+    if end + 5 < text.len() { page.body = text[end + 5..text.len()].clone() }
+    if end <= 4 { return page }
+    let d = parse(text[4..end], path)?
+    if d.root_id().is_none() { return page }
+    let id = mapping(d, path)?
+    for key in keys(d, id)? {
+        let .Some(n) = d.get(id, key) else { fail error("$path: missing $key") }
+        let parts: Vec<str> = []
+        if key == "tags" && d.kind(n) == .Seq {
+            for i in 0..d.child_count(n) {
+                let .Some(item) = d.at(n, i) else { fail error("$path: missing tag") }
+                if d.is_null(item) { continue }
+                let .Some(tag) = d.as_str(item) else { fail error("$path: expected scalar tags") }
+                if tag != "" { parts.push(move tag) }
+            }
+            page.fields.insert(key.clone(), std.text.join(parts, ", "))
+        } else if key == "asset_meta" && d.kind(n) == .Map {
+            for field in ["name", "version", "author", "project", "license"] {
+                let v = scalar(d, n, field, "")?
+                if v != "" { parts.push(move v) }
+            }
+            page.fields.insert(key.clone(), std.text.join(parts, " — "))
+        } else if key == "tags" || key == "asset_meta" {
+            // The adapter only feeds a list of tags and a mapping of asset metadata.
+            page.fields.insert(key.clone(), "")
+        } else if d.kind(n) == .Scalar {
+            page.fields.insert(key.clone(), scalar(d, id, key, "")?)
+        } else {
+            page.collections.push(key.clone())
+        }
+    }
+    page
+}
+
+priv fn apply_soul(mut page: Page, soul: Page) {
+    for key in ["title", "description", "author", "date", "palette", "template", "subtitle"] {
+        let v = soul.fields.get(key) ?? ""
+        if v != "" { page.fields.insert(key.clone(), move v) }
+    }
+}
+
+priv fn navigation(d: yaml.Doc, prefix: str) -> str fails { Problem } {
+    let slot = "<site-nav></site-nav>"
+    let id = mapping(d, CONFIG)?
+    let .Some(nav) = d.get(id, "navigation") else { return slot }
+    let .Some(items) = d.get(nav, "items") else { return slot }
+    if d.kind(items) != .Seq { fail error("navigation.items must be a list") }
+    if d.child_count(items) == 0 { return slot }
+    let label = escape(scalar(d, nav, "label", "Primary Navigation")?)
+    let result = "<nav aria-label=\"$label\">\n  <ul>\n"
+    for i in 0..d.child_count(items) {
+        let .Some(item) = d.at(items, i) else { fail error("invalid navigation item") }
+        let name = escape(scalar(d, item, "label", "")?)
+        let target = escape(scalar(d, item, "target", "")?)
+        let cls = escape(scalar(d, item, "class", "")?)
+        if name == "" || target == "" { fail error("navigation item needs label and target") }
+        let attr = if cls == "" { "" } else { " class=\"$cls\"" }
+        result.push("    <li><a href=\"$prefix$target\"$attr>$name</a></li>\n")
+    }
+    result.push("  </ul>\n</nav>")
+    result
+}
+
+// Scan the template once. Values already inserted never become new directives.
+priv fn wrap(template: str, fields: Map<str, str>, body: str, assets: str) -> str fails { Problem } {
+    let out = ""
+    let active = true
+    let conditional = false
+    let pos: u64 = 0
+    while pos < template.len() {
+        let start = template.find_from("$", pos) ?? template.len()
+        if active { out.push(template[pos..start]) }
+        if start == template.len() { break }
+        let end = template.find_from("$", start + 1) ?? template.len()
+        if end == template.len() {
+            if active { out.push(template[start..end]) }
+            break
+        }
+        let key = template[start + 1..end].clone()
+        pos = end + 1
+        if key.starts_with("if(") && key.ends_with(")") {
+            if conditional { fail error("nested template conditionals are unsupported") }
+            conditional = true
+            active = (fields.get(key[3..key.len() - 1]) ?? "") != ""
+        } else if key == "endif" {
+            if !conditional { fail error("template contains unmatched endif") }
+            active = true
+            conditional = false
+        } else if active {
+            if key == "body" { out.push(body) }
+            else if key == "assets_root" { out.push(assets) }
+            else if fields.lookup(key) is .Some(value) { out.push(escape(value)) }
+            else { out.push(template[start..end + 1]) }
+        }
+    }
+    if conditional { fail error("template is missing endif") }
+    out
+}
