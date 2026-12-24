@@ -10,23 +10,54 @@ priv fn load_page(s: Site, name: str) -> Page needs { std.sys.Fs } fails { Probl
     page
 }
 
-priv fn page_html(s: Site, name: str, inventory: Vec<DocEntry>) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+priv fn replace_nav(html: str, slot: str, nav: str) -> str {
+    let out = ""
+    let pos: u64 = 0
+    while pos < html.len() {
+        let nl = html.find_from("\n", pos) ?? html.len()
+        let line = html[pos..nl]
+        let idx = line.find(slot) ?? line.len()
+        if idx < line.len() {
+            out.push(line[0..idx])
+            out.push(nav)
+            out.push(line[idx + slot.len()..line.len()])
+        } else {
+            out.push(line)
+        }
+        out.push("\n")
+        if nl == html.len() { break }
+        pos = nl + 1
+    }
+    out
+}
+
+priv fn page_html(s: Site, name: str, inventory: Vec<DocEntry>) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
     let stem = name[0..name.len() - 3].clone()
     let doc_rel = "${stem}.html"
     let is_doc = name.starts_with("docs/") || name.starts_with("help/")
     let page = load_page(s, name)?
     let title = if is_doc { doc_title(page, doc_rel) } else { page.fields.get("title") ?? "" }
     if is_doc { page.fields.insert("title", title.clone()) }
-    let profile = page.fields.get("render_profile") ?? s.profile
-    if profile != "html" && profile != "" { fail error("unsupported render_profile '$profile', expected html") }
-    let theme = page.fields.get("template") ?? ""
-    if theme == "" { theme = s.theme.clone() }
-    let path = "${s.dirs.themes}/$theme"
+    let raw_profile = page.typed.get("render_profile") ?? ""
+    let profile = if raw_profile == "" { s.profile.clone() } else {
+        let lowered = lower(raw_profile)
+        if lowered == "html" { "html" }
+        else if lowered == "xhtml" { "xhtml" }
+        else {
+            std.sys.Stdio.eprintln("[WARN] Unsupported render_profile '$raw_profile' for '$name'; falling back to '${s.profile}'.")
+            s.profile.clone()
+        }
+    }
+    if profile != "html" { fail error("unsupported render_profile '$profile', expected html") }
+    let theme = page.typed.get("template") ?? ""
+    let selected = if theme == "" { s.theme.clone() } else {
+        if !relative(theme) { fail error("unsafe template path: $theme") }
+        let candidate = "${s.dirs.themes}/$theme"
+        if inspect(s.root, candidate)? is .Some(.File) { theme.clone() } else { s.theme.clone() }
+    }
+    let path = "${s.dirs.themes}/$selected"
     if !(inspect(s.root, path)? is .Some(.File)) { fail error("template not found: $path") }
     let template = read("${s.root}/$path")?
-    for key in page.collections {
-        if template.contains("$$${key}$$") || template.contains("$$if(${key})$$") { fail error("unsupported collection token: $key") }
-    }
     for key in ["title","description","author","date","subtitle","tags","palette","asset_meta","warnings","navigation"] {
         if !page.fields.contains(key) { page.fields.insert(key.clone(), "") }
     }
@@ -34,8 +65,6 @@ priv fn page_html(s: Site, name: str, inventory: Vec<DocEntry>) -> str needs { s
     let prefix = ""
     for i in 0..name.len() { if name.byte(i) == '/' { prefix.push("../") } }
     if prefix == "" { prefix = "./" }
-    let slot = "<site-nav></site-nav>"
-    let nav = if template.contains(slot) { navigation(s.config, prefix)? } else { slot.clone() }
     if s.extensions.contains("comments") {
         let cleaned: Map<str, str> = Map.new()
         for k in page.fields.keys_view() { cleaned.insert(k.clone(), redact(page.fields.get(k) ?? "", false)?) }
@@ -53,10 +82,11 @@ priv fn page_html(s: Site, name: str, inventory: Vec<DocEntry>) -> str needs { s
         doc_body.push("\n")
         doc_body
     } else { rendered }
-    let html = wrap(template, page.fields, body, "${prefix}assets/")?
-    if nav != slot {
-        html = html.replace(slot, nav)
-        if !html.ends_with("\n") { html.push("\n") }
+    let html = wrap(template, page.fields, body, "${prefix}assets/")
+    let slot = "<site-nav></site-nav>"
+    if html.contains(slot) {
+        let nav = navigation(s.config, prefix)?
+        if nav != "" { html = replace_nav(html, slot, nav) }
     }
     html
 }

@@ -261,6 +261,318 @@ template: rotkeeper-doc.html
         print(f"{label} fixture: {len(expected)}/{len(expected)} pages match the reference")
 
 
+def write_template_site(site, config, templates, pages, sidecars, version="0.10.0\n"):
+    for rel in ["home/content", "bones/meta", "bones/manifest.txt", "output"]:
+        path = site / rel
+        if path.is_dir():
+            shutil.rmtree(path)
+        elif path.exists():
+            path.unlink()
+    for rel in ["bones/config", "bones/templates", "bones/meta", "home/content", "home/assets"]:
+        (site / rel).mkdir(parents=True, exist_ok=True)
+    (site / "bones/config/rotkeeper.yaml").write_text(config)
+    version_path = site / "bones/config/version"
+    if version is None:
+        if version_path.exists():
+            version_path.unlink()
+    else:
+        version_path.write_text(version)
+    for rel, text in templates.items():
+        path = site / "bones/templates" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    for rel, text in pages.items():
+        path = site / "home/content" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    for rel, text in sidecars.items():
+        path = site / "bones/meta" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+
+def template_fixture(root):
+    site = root / "template-native"
+    config = """project: Probe
+author: Probe
+title: Probe
+layout_style: crypt
+input_format: markdown
+render_profile: html
+render_system_docs: true
+markdown_extensions: [comments]
+default_template: missing-default.html
+theme_registry:
+  default: missing-registry.html
+  ghost: missing-ghost.html
+navigation:
+  label: "Nav & <Label>"
+  items:
+    - label: "Home & <x>"
+      target: "index.html?a=1&b=2"
+      class: "c&d"
+    - label: "NoTarget"
+    - target: "no-label.html"
+    - label: "Sub"
+      target: "sub/page.html"
+"""
+    templates = {
+        "a-first.html": "A:TITLE=[$title$] DESC=[$description$] AUTHOR=[$author$] DATE=[$date$] PALETTE=[$palette$] VERSION=[$version$] SUBTITLE=[$subtitle$] TAGS=[$tags$] ASSET=[$asset_meta$] CUSTOM=[$custom$] LIST=[$list$] OBJ=[$obj$] NULLV=[$nullv$] EMPTY=[$empty$] UNKNOWN=[$unknown$] RP=[$render_profile$] IF_TITLE=[$if(title)$Y$endif$] IF_MISSING=[$if(missing)$M$endif$] IF_EMPTY=[$if(empty)$E$endif$] IF_NULL=[$if(nullv)$N$endif$] NESTED=[$if(title)$A$if(empty)$B$endif$C$endif$] BODY=[$body$] ASSETS=[$assets_root$] NAV=<site-nav></site-nav>\n",
+        "z-last.html": "Z:$title$:$body$:<site-nav></site-nav>",
+        "soul.html": "SOUL tpl=[$template$] rp=[$render_profile$] title=[$title$] desc=[$description$] author=[$author$] date=[$date$] palette=[$palette$] sub=[$subtitle$] tags=[$tags$] am=[$asset_meta$] custom=[$custom$] body=[$body$]\n",
+        "multi.html": "A:<site-nav></site-nav>B:<site-nav></site-nav>\nC:<site-nav></site-nav>\n",
+        "body-only.html": "$body$",
+    }
+    pages = {
+        "index.md": "---\ntitle: \"A & B <c> \\\"d\\\" 'e'\"\ndescription: \"Desc & <x>\"\nauthor: \"null\"\ndate: 2026-07-21\npalette: dark\nsubtitle: \"Sub & <x>\"\ntags: [one, \"two & <three>\", null, \"\", 4, true]\nasset_meta: {name: n, version: 1.2, author: a, project: p, license: l, tracked: true}\ncustom: \"C & <x>\"\nlist: [a, \"b c\", 1, true, null]\nobj: {k: v, n: 1, nested: {x: [1, 2]}}\nnullv: null\nempty: \"\"\n---\n# Home\n",
+        "sub/page.md": "---\ntitle: Sub Page\ntemplate: z-last.html\n---\n# Sub Page\n",
+        "missing.md": "---\ntitle: Missing Template\ntemplate: nope.html\n---\n# Missing\n",
+        "sidecar.md": "---\ntitle: Source Title\ndescription: Source Desc\nauthor: Source Author\ndate: 2026-01-01\npalette: light\nsubtitle: Source Sub\ntags: [src]\nasset_meta: {name: src}\ncustom: source-custom\ntemplate: a-first.html\nrender_profile: html\n---\n# Sidecar\n",
+        "profile.md": "---\ntitle: Profile\ntemplate: a-first.html\nrender_profile: bogus\n---\n# Profile\n",
+        "multi.md": "---\ntitle: Multi\ntemplate: multi.html\n---\n# Multi\n",
+        "body-nav.md": "---\ntitle: Body Nav\ntemplate: body-only.html\n---\n<site-nav></site-nav>\n",
+    }
+    sidecars = {
+        "sidecar.soul.md": "---\ntitle: Soul Title\ndescription: \"\"\nauthor: null\ndate: 2026-02-02\npalette: \"null\"\nsubtitle: Soul Sub\ntags: [soul]\nasset_meta: {name: soul}\ncustom: soul-custom\ntemplate: soul.html\nrender_profile: xhtml\n---\n",
+    }
+    write_template_site(site, config, templates, pages, sidecars, version="v1.2.3\n")
+    result = invoke(site, "render")
+    assert "theme_registry entry 'ghost' -> 'missing-ghost.html' missing" in result.stderr
+    assert "Default template 'missing-registry.html' missing" in result.stderr
+    assert "Unsupported render_profile 'bogus'" in result.stderr
+    index = (site / "output/index.html").read_text()
+    assert index.startswith("A:TITLE=[A &amp; B &lt;c&gt; &quot;d&quot; &#39;e&#39;]")
+    assert "DESC=[Desc &amp; &lt;x&gt;]" in index
+    assert "AUTHOR=[]" in index
+    assert "DATE=[2026-07-21]" in index
+    assert "PALETTE=[dark]" in index
+    assert "VERSION=[1.2.3]" in index
+    assert "SUBTITLE=[Sub &amp; &lt;x&gt;]" in index
+    assert "TAGS=[one, two &amp; &lt;three&gt;, 4, true]" in index
+    assert "ASSET=[n — 1.2 — a — p — l]" in index
+    assert "CUSTOM=[C &amp; &lt;x&gt;]" in index
+    assert "LIST=[[&quot;a&quot;,&quot;b c&quot;,1,true,null]]" in index
+    assert "OBJ=[{&quot;k&quot;:&quot;v&quot;,&quot;n&quot;:1,&quot;nested&quot;:{&quot;x&quot;:[1,2]}}]" in index
+    assert "NULLV=[]" in index and "EMPTY=[]" in index
+    assert "UNKNOWN=[$unknown$]" in index
+    assert "RP=[$render_profile$]" in index
+    assert "IF_TITLE=[Y]" in index
+    assert "IF_MISSING=[$if(missing)$M$endif$]" in index
+    assert "IF_EMPTY=[]" in index and "IF_NULL=[]" in index
+    assert "NESTED=[A$if(empty)$BC$endif$]" in index
+    assert "BODY=[<h1>Home</h1>\n]" in index
+    assert "ASSETS=[./assets/]" in index
+    assert '<nav aria-label="Nav & <Label>">' in index
+    assert '<li><a href="./index.html?a=1&b=2" class="c&d">Home & <x></a></li>' in index
+    assert '<li><a href="./sub/page.html">Sub</a></li>' in index
+    assert "NoTarget" not in index and "no-label.html" not in index
+    sub = (site / "output/sub/page.html").read_text()
+    assert sub.startswith("Z:Sub Page:<h1>Sub Page</h1>\n:<nav aria-label=\"Nav & <Label>\">")
+    assert 'href="../index.html?a=1&b=2"' in sub
+    assert sub.endswith("</nav>\n")
+    assert (site / "output/missing.html").read_text().startswith("A:TITLE=[Missing Template]")
+    side = (site / "output/sidecar.html").read_text()
+    assert side.startswith("SOUL tpl=[a-first.html] rp=[html] title=[Soul Title] desc=[Source Desc] author=[Source Author] date=[2026-02-02] palette=[light] sub=[Soul Sub] tags=[src] am=[src] custom=[source-custom] body=[<h1>Sidecar</h1>\n]")
+    profile = (site / "output/profile.html").read_text()
+    assert profile.startswith("A:TITLE=[Profile]") and "RP=[bogus]" in profile
+    multi = (site / "output/multi.html").read_text()
+    assert multi.startswith("A:<nav aria-label=\"Nav & <Label>\">")
+    assert "</nav>B:<site-nav></site-nav>\nC:<nav aria-label=\"Nav & <Label>\">" in multi
+    body_nav = (site / "output/body-nav.html").read_text()
+    assert body_nav.startswith("<p><nav aria-label=\"Nav & <Label>\">")
+    (site / "bones/meta/index.soul.md").write_text("---\ntemplate: ../escape.html\n---\n")
+    before = snapshot(site)
+    assert "unsafe" in invoke(site, "render", expected=1).stderr
+    assert snapshot(site) == before
+    print("template fixture passed")
+
+
+def template_differential_fixture(root):
+    def compare(label, config, templates, pages, sidecars=None, keep_templates=False, version="0.10.0\n"):
+        oracle, native = root / f"{label}-oracle", root / f"{label}-native"
+        for site in (oracle, native):
+            export(site)
+            if not keep_templates:
+                shutil.rmtree(site / "bones/templates")
+                (site / "bones/templates").mkdir()
+            write_template_site(site, config, templates, pages, sidecars or {}, version)
+        subprocess.run(["bash", "rotkeeper.sh", "render"], cwd=oracle, check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        invoke(native, "render")
+        expected = sorted(p.relative_to(oracle / "output") for p in (oracle / "output").rglob("*.html"))
+        actual = sorted(p.relative_to(native / "output") for p in (native / "output").rglob("*.html"))
+        assert actual == expected, (label, actual, expected)
+        for rel in expected:
+            assert (native / "output" / rel).read_bytes() == (oracle / "output" / rel).read_bytes(), (label, rel)
+        print(f"template fixture {label}: {len(expected)}/{len(expected)} pages match the reference")
+
+    base = """project: Probe
+author: Probe
+title: Probe
+layout_style: crypt
+input_format: markdown
+render_profile: html
+render_system_docs: true
+markdown_extensions: [comments]
+"""
+    nav = """navigation:
+  label: "Primary Navigation"
+  items:
+    - label: "Home"
+      target: "index.html"
+      class: "txp-nav-link"
+    - label: "Docs"
+      target: "docs/index.html"
+      class: "txp-nav-link"
+"""
+    shipped = sorted(p.name for p in (REFERENCE / "bones/templates").glob("*.html")
+                     if p.name != "theme-spooky-dark-xhtml.html")
+    shipped_pages = {}
+    for name in shipped:
+        shipped_pages[f"shipped-{name[:-5]}.md"] = (
+            "---\ntitle: \"A & B <c> \\\"d\\\" 'e'\"\ndescription: \"Desc & <x>\"\n"
+            "author: \"Author & <a>\"\ndate: 2026-07-21\npalette: dark\n"
+            "subtitle: \"Sub & <s>\"\ntags: [one, \"two & <three>\"]\n"
+            "asset_meta: {name: n, version: 1.2, author: a, project: p, license: l, tracked: true}\n"
+            f"page_type: 404\ntemplate: {name}\n---\n# A & B <c> \"d\" 'e'\n\nBody with [link](index.md) and `code`.\n")
+    shipped_pages["nested/shipped.md"] = (
+        "---\ntitle: Nested\ntemplate: theme-textpattern.html\n---\n# Nested\n\nBody.\n")
+    compare("shipped-wrappers", base + "default_template: theme-spooky-dark.html\n"
+            "theme_registry:\n  default: theme-spooky-dark.html\n  spooky-dark: theme-spooky-dark.html\n"
+            "  spooky-light: theme-spooky-light.html\n  dark: theme-dark.html\n  light: theme-light.html\n"
+            "  fieldnotes: theme-fieldnotes.html\n  kawaii: theme-kawaii.html\n  overgrown: theme-overgrown.html\n"
+            "  phosphor: theme-phosphor.html\n  brutal: theme-brutal.html\n  textpattern: theme-textpattern.html\n"
+            "  necropolis: theme-necropolis.html\n  daisy: theme-daisy.html\n  daisy-vanilla: theme-daisy-vanilla.html\n"
+            "  flash: theme-flash.html\n  pride: theme-pride.html\n  blog: rotkeeper-blog.html\n  doc: rotkeeper-doc.html\n"
+            + nav, {}, shipped_pages, keep_templates=True)
+
+    main_tpl = """TITLE=[$title$]
+DESC=[$description$]
+AUTHOR=[$author$]
+DATE=[$date$]
+PALETTE=[$palette$]
+VERSION=[$version$]
+SUBTITLE=[$subtitle$]
+TAGS=[$tags$]
+ASSET=[$asset_meta$]
+CUSTOM=[$custom$]
+LIST=[$list$]
+OBJ=[$obj$]
+NULLV=[$nullv$]
+EMPTY=[$empty$]
+UNKNOWN=[$unknown$]
+IF_TITLE=[$if(title)$Y$endif$]
+IF_EMPTY=[$if(empty)$E$endif$]
+IF_NULL=[$if(nullv)$N$endif$]
+IF_MISSING=[$if(missing)$M$endif$]
+IF_MISSING_INNER=[$if(missing)$X$title$Y$endif$]
+IF_NESTED=[$if(title)$A$if(empty)$B$endif$C$endif$]
+IF_UNCLOSED=[$if(title)$X]
+IF_TOKEN=[$if(zz)$X$endif$]
+ENDIF=[$endif$]
+DOLLAR=[$$][$title$][$title$][a$b$c|$ $]
+BODY=[$body$]
+ASSETS=[$assets_root$]
+WARN=[$warnings$][$if(warnings)$W$endif$]
+NAV=[$navigation$][$if(navigation)$N$endif$]
+RP=[$render_profile$]
+TPL=[$template$]
+NAVSLOT=<site-nav></site-nav>
+"""
+    custom_pages = {
+        "index.md": "---\ntitle: \"A & B <c> \\\"d\\\" 'e'\"\ndescription: \"Desc & <x>\"\nauthor: \"null\"\ndate: 2026-07-21\npalette: dark\nsubtitle: \"Sub & <x>\"\ntags: [one, \"two & <three>\", null, \"\", 4, true]\nasset_meta: {name: n, version: 1.2, author: a, project: p, license: l, tracked: true}\ncustom: \"C & <x>\"\nlist: [a, \"b c\", 1, true, null, \"<&>\"]\nobj: {k: v, n: 1, nested: {x: [1, 2]}}\nnullv: null\nempty: \"\"\nif(zz): I\nendif: E\n---\n# Home\n",
+        "plain.md": "---\ntitle: Plain\n---\n# Plain\n",
+        "nested/page.md": "---\ntitle: Nested\ntemplate: nav.html\n---\n# Nested\n",
+        "body-nav.md": "---\ntitle: Body Nav\ntemplate: body-only.html\n---\n<site-nav></site-nav>\n",
+        "missing.md": "---\ntitle: Missing Template\ntemplate: nope.html\n---\n# Missing\n",
+        "profile.md": "---\ntitle: Profile\ntemplate: main.html\nrender_profile: bogus\n---\n# Profile\n",
+        "profile-upper.md": "---\ntitle: Profile Upper\ntemplate: main.html\nrender_profile: HTML\n---\n# Profile Upper\n",
+    }
+    custom_templates = {
+        "main.html": main_tpl,
+        "nav.html": "A:<site-nav></site-nav>B:<site-nav></site-nav>\nC:<site-nav></site-nav>\n",
+        "body-only.html": "$body$",
+    }
+    compare("custom-templates", base + "default_template: main.html\n" + nav,
+            custom_templates, custom_pages)
+
+    sidecar_pages = {
+        "full.md": "---\ntitle: Source Title\ndescription: Source Desc\nauthor: Source Author\ndate: 2026-01-01\npalette: light\nsubtitle: Source Sub\ntags: [src]\nasset_meta: {name: src}\ncustom: source-custom\ntemplate: main.html\nrender_profile: html\n---\n# Full\n",
+        "nulls.md": "---\ntitle: Kept\ndescription: Kept Desc\nauthor: Kept Author\ndate: 2026-01-01\npalette: light\nsubtitle: Kept Sub\n---\n# Nulls\n",
+        "subs.md": "---\ntitle: Subs\nsubtitle: Source Sub\n---\n# Subs\n",
+        "tmplmissing.md": "---\ntitle: Tmpl Missing\ntemplate: main.html\n---\n# Tmpl Missing\n",
+    }
+    sidecar_files = {
+        "full.soul.md": "---\ntitle: Soul Title\ndescription: \"\"\nauthor: null\ndate: 2026-02-02\npalette: \"null\"\nsubtitle: Soul Sub\ntags: [soul]\nasset_meta: {name: soul}\ncustom: soul-custom\ntemplate: soul.html\nrender_profile: xhtml\n---\n",
+        "nulls.soul.md": "---\ntitle: \"null\"\ndescription: \"\"\nauthor: null\ndate: null\npalette: \"null\"\nsubtitle: \"null\"\n---\n",
+        "subs.soul.md": "---\nsubtitle: [a, \"b c\", \"x: y\", null, true, 1, 1.50]\n---\n",
+        "tmplmissing.soul.md": "---\ntitle: Soul Title\ntemplate: nope.html\n---\n",
+    }
+    sidecar_templates = {
+        "main.html": main_tpl,
+        "soul.html": "SOUL tpl=[$template$] rp=[$render_profile$] title=[$title$] desc=[$description$] author=[$author$] date=[$date$] palette=[$palette$] sub=[$subtitle$] tags=[$tags$] am=[$asset_meta$] custom=[$custom$] body=[$body$]\n",
+    }
+    compare("sidecar-precedence", base + "default_template: main.html\n", sidecar_templates,
+            sidecar_pages, sidecar_files)
+
+    fallback_templates = {
+        "a-first.html": "A:$title$:$body$",
+        "m-mid.html": "M:$title$:$body$",
+        "z-last.html": "Z:$title$:$body$",
+    }
+    fallback_page = {"index.md": "---\ntitle: Home\n---\n# Home\n"}
+    fallback_configs = [
+        ("default-mid", "default_template: m-mid.html\n", fallback_page),
+        ("default-missing", "default_template: nope.html\n", fallback_page),
+        ("registry-default-z", "default_template: m-mid.html\ntheme_registry:\n  default: z-last.html\n", fallback_page),
+        ("registry-ghost", "default_template: m-mid.html\ntheme_registry:\n  default: m-mid.html\n  ghost: nope.html\n", fallback_page),
+        ("registry-default-missing", "default_template: m-mid.html\ntheme_registry:\n  default: nope.html\n", fallback_page),
+        ("registry-default-false", "default_template: m-mid.html\ntheme_registry:\n  default: false\n", fallback_page),
+        ("registry-default-empty", "default_template: m-mid.html\ntheme_registry:\n  default: \"\"\n", fallback_page),
+        ("registry-nonmap", "default_template: m-mid.html\ntheme_registry: foo\n", fallback_page),
+        ("registry-list", "default_template: m-mid.html\ntheme_registry: [a, b]\n", fallback_page),
+        ("no-default", "", fallback_page),
+        ("page-missing-template", "default_template: m-mid.html\n",
+         {"index.md": "---\ntitle: Home\ntemplate: nope.html\n---\n# Home\n"}),
+        ("page-existing-template", "default_template: m-mid.html\n",
+         {"index.md": "---\ntitle: Home\ntemplate: z-last.html\n---\n# Home\n"}),
+    ]
+    for label, extra, pages in fallback_configs:
+        compare(f"theme-{label}", base + extra, fallback_templates, pages)
+
+    nav_templates = {"main.html": "A:<site-nav></site-nav>B:<site-nav></site-nav>\nC:<site-nav></site-nav>\n"}
+    nav_page = {"index.md": "---\ntitle: Home\n---\n# Home\n"}
+    nav_configs = [
+        ("special", "navigation:\n  label: \"L \\\"q\\\" 's' & <x>\"\n  items:\n    - label: \"A \\\"q\\\" 's' & <x>\"\n      target: \"t?a=1&b=2#f\"\n      class: \"c \\\"q\\\" & <x>\"\n", nav_templates, nav_page),
+        ("default-label", "navigation:\n  items:\n    - label: A\n      target: a.html\n", nav_templates, nav_page),
+        ("empty-label", "navigation:\n  label: \"\"\n  items:\n    - label: A\n      target: a.html\n", nav_templates, nav_page),
+        ("map-items", "navigation:\n  label: L\n  items:\n    k1:\n      label: A\n      target: a.html\n    k2:\n      label: B\n      target: b.html\n", nav_templates, nav_page),
+        ("all-invalid", "navigation:\n  label: L\n  items:\n    - label: \"\"\n      target: \"\"\n    - label: A\n", nav_templates, nav_page),
+        ("no-trailing", "navigation:\n  label: L\n  items:\n    - label: A\n      target: a.html\n", {"main.html": "X:<site-nav></site-nav>"}, nav_page),
+        ("no-placeholder", "navigation:\n  label: L\n  items:\n    - label: A\n      target: a.html\n", {"main.html": "X:$title$"}, nav_page),
+        ("false-conditional", "navigation:\n  label: L\n  items:\n    - label: A\n      target: a.html\n", {"main.html": "$if(missing)$<site-nav></site-nav>$endif$|$title$|$body$"}, nav_page),
+        ("body-placeholder", "navigation:\n  label: L\n  items:\n    - label: A\n      target: a.html\n", {"main.html": "$body$"},
+         {"index.md": "---\ntitle: Home\n---\n<site-nav></site-nav>\n"}),
+    ]
+    for label, extra, templates, pages in nav_configs:
+        compare(f"nav-{label}", base + "default_template: main.html\n" + extra, templates, pages)
+
+    profile_templates = {"main.html": "T:[$title$] R:[$render_profile$] B:[$body$]"}
+    compare("profile-pages", base + "default_template: main.html\n", profile_templates,
+            {"index.md": "---\ntitle: Home\nrender_profile: HTML\n---\n# Home\n",
+             "bogus.md": "---\ntitle: Bogus\nrender_profile: bogus\n---\n# Bogus\n",
+             "list.md": "---\ntitle: List\nrender_profile: [a, b]\n---\n# List\n"})
+    compare("profile-site-bogus", base.replace("render_profile: html", "render_profile: bogus") + "default_template: main.html\n",
+            profile_templates, {"index.md": "---\ntitle: Home\n---\n# Home\n"})
+    compare("profile-site-upper", base.replace("render_profile: html", "render_profile: HTML") + "default_template: main.html\n",
+            profile_templates, {"index.md": "---\ntitle: Home\n---\n# Home\n"})
+    version_templates = {"main.html": "V:[$version$] B:[$body$]"}
+    version_page = {"index.md": "---\ntitle: Home\n---\n# Home\n"}
+    compare("version-v", base + "default_template: main.html\n", version_templates, version_page, version="v1.2.3\n")
+    compare("version-empty", base + "default_template: main.html\n", version_templates, version_page, version="  \n")
+    compare("version-missing", base + "default_template: main.html\n", version_templates, version_page, version=None)
+
+
 def markdown_fixture(root, compare_oliver):
     fixtures = PROJECT / "tests/fixtures/markdown"
     golden = sorted((fixtures / "golden").glob("*.md"))
@@ -335,7 +647,9 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="rotkeeper-blood-") as temp:
         layouts(Path(temp))
         print("Three layout fixtures passed")
+        template_fixture(Path(temp))
         markdown_fixture(Path(temp), os.getenv("DIFFERENTIAL") == "1")
         if os.getenv("DIFFERENTIAL") == "1":
             differential(Path(temp))
             navigation_fixture(Path(temp))
+            template_differential_fixture(Path(temp))

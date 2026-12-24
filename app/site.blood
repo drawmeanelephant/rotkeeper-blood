@@ -139,7 +139,114 @@ priv struct Site {
     priv config: yaml.Doc,
 }
 
-priv fn load(root: str) -> Site needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+priv fn canonical_version(raw: str) -> str {
+    let stripped = ""
+    for c: u32 in raw.chars() {
+        if c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12 { continue }
+        std.text.push_char(mut stripped, std.text.Char(c))
+    }
+    let v = if stripped.starts_with("v") { stripped[1..stripped.len()].clone() } else { stripped }
+    if v == "" { "unknown" } else { v }
+}
+
+priv fn config_profile(d: yaml.Doc, id: yaml.NodeId) -> str {
+    let .Some(n) = d.get(id, "render_profile") else { return "html" }
+    let n = resolve_node(d, n)
+    let kind = d.kind(n)
+    if kind == .Scalar {
+        if d.is_null(n) { return "html" }
+        if d.as_bool(n) is .Some(false) { return "html" }
+        return raw_scalar(d, n)
+    }
+    if kind == .Seq || kind == .Map { return flow_value(d, n) }
+    "html"
+}
+
+priv fn default_template_value(d: yaml.Doc, id: yaml.NodeId) -> str {
+    let .Some(n) = d.get(id, "default_template") else { return "" }
+    let n = resolve_node(d, n)
+    let kind = d.kind(n)
+    if kind == .Scalar {
+        if d.is_null(n) { return "" }
+        if d.as_bool(n) is .Some(false) { return "" }
+        return raw_scalar(d, n)
+    }
+    if kind == .Seq || kind == .Map { return flow_value(d, n) }
+    ""
+}
+
+priv fn theme_entry_value(d: yaml.Doc, node_id: yaml.NodeId) -> str {
+    let n = resolve_node(d, node_id)
+    let kind = d.kind(n)
+    if kind == .Scalar {
+        if d.is_null(n) { return "" }
+        if d.as_bool(n) is .Some(false) { return "" }
+        return raw_scalar(d, n)
+    }
+    if kind == .Seq || kind == .Map { return flow_value(d, n) }
+    ""
+}
+
+priv fn resolve_theme(root: str, l: Layout, d: yaml.Doc, id: yaml.NodeId) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let theme = ""
+    let .Some(reg_node) = d.get(id, "theme_registry") else {
+        theme = default_template_value(d, id)
+        return finish_theme(root, l, theme)?
+    }
+    let reg = resolve_node(d, reg_node)
+    let kind = d.kind(reg)
+    if kind == .Map {
+        for key in keys(d, reg)? {
+            let .Some(v) = d.get(reg, key) else { continue }
+            let value = theme_entry_value(d, v)
+            if value != "" {
+                let valid = false
+                if relative(value) {
+                    let found: Option<std.sys.FileKind> = inspect(root, "${l.themes}/$value") catch {
+                        Problem { .. } => .None,
+                        std.sys.IoError { .. } => .None,
+                    }
+                    valid = if found is .Some(.File) { true } else { false }
+                }
+                if !valid { std.sys.Stdio.eprintln("[WARN] theme_registry entry '$key' -> '$value' missing in ${l.themes}; ignoring") }
+            }
+        }
+        if d.get(reg, "default") is .Some(def_node) {
+            let def = resolve_node(d, def_node)
+            if d.kind(def) == .Scalar && !d.is_null(def) && !(d.as_bool(def) is .Some(false)) {
+                theme = raw_scalar(d, def)
+            } else if d.kind(def) == .Scalar {
+                theme = default_template_value(d, id)
+            } else {
+                theme = flow_value(d, def)
+            }
+        } else {
+            theme = default_template_value(d, id)
+        }
+    } else if kind == .Seq {
+        theme = ""
+    } else {
+        theme = default_template_value(d, id)
+    }
+    finish_theme(root, l, theme)?
+}
+
+priv fn finish_theme(root: str, l: Layout, theme: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let chosen = theme.clone()
+    if chosen == "" || !(inspect(root, "${l.themes}/$chosen")? is .Some(.File)) {
+        if chosen != "" { std.sys.Stdio.eprintln("[WARN] Default template '$chosen' missing in ${l.themes}; falling back to first available") }
+        let names: Vec<str> = []
+        for f in std.sys.Fs.list("$root/${l.themes}")? {
+            if f.kind == .File && f.name.ends_with(".html") { names.push(f.name.clone()) }
+        }
+        names.sort()
+        chosen = names.get(0) ?? ""
+    }
+    if chosen == "" || !(inspect(root, "${l.themes}/$chosen")? is .Some(.File)) { fail error("No templates found in ${l.themes}; cannot resolve a default") }
+    chosen
+}
+
+priv fn load(root: str) -> Site needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
     let d = parse(read("$root/$CONFIG")?, CONFIG)?
     let id = mapping(d, CONFIG)?
     let l = layout(scalar(d, id, "layout_style", "crypt")?)?
@@ -149,23 +256,7 @@ priv fn load(root: str) -> Site needs { std.sys.Fs } fails { Problem, std.sys.Io
         let part = p.get(k) ?? ""
         if part != "" && inspect(root, part)? is .Some(.File) { fail error("expected directory: $part") }
     }
-    let theme = scalar(d, id, "default_template", "")?
-    if d.get(id, "theme_registry") is .Some(reg) {
-        for key in keys(d, reg)? {
-            let name = scalar(d, reg, key, "")?
-            if !(inspect(root, "${l.themes}/$name")? is .Some(.File)) { fail error("missing theme_registry.$key: $name") }
-            if key == "default" { theme = name }
-        }
-    }
-    if theme == "" {
-        let names: Vec<str> = []
-        for f in std.sys.Fs.list("$root/${l.themes}")? {
-            if f.kind == .File && f.name.ends_with(".html") { names.push(f.name.clone()) }
-        }
-        names.sort()
-        theme = names.get(0) ?? ""
-    }
-    if theme == "" || !(inspect(root, "${l.themes}/$theme")? is .Some(.File)) { fail error("missing default template in ${l.themes}: $theme") }
+    let theme = resolve_theme(root, l, d, id)?
     let extensions: Vec<str> = []
     if d.get(id, "markdown_extensions") is .Some(ext) {
         if d.kind(ext) != .Seq { fail error("markdown_extensions must be a list") }
@@ -176,8 +267,14 @@ priv fn load(root: str) -> Site needs { std.sys.Fs } fails { Problem, std.sys.Io
             extensions.push(move name)
         }
     }
-    let version = if inspect(root, "bones/config/version")? is .Some(.File) { read("$root/bones/config/version")?.trim() } else { "unknown" }
+    let version = if inspect(root, "bones/config/version")? is .Some(.File) { canonical_version(read("$root/bones/config/version")?) } else { "unknown" }
+    let raw_profile = config_profile(d, id)
+    let lowered = lower(raw_profile)
+    let profile = if lowered == "html" { "html" } else if lowered == "xhtml" { "xhtml" } else {
+        std.sys.Stdio.eprintln("[WARN] Unsupported render_profile '$raw_profile' in config; falling back to 'html'.")
+        "html"
+    }
     Site { root: root.clone(), dirs: move l, theme: move theme, extensions: move extensions,
         version: move version, project: scalar(d,id,"project","")?, author: scalar(d,id,"author","")?,
-        format: scalar(d,id,"input_format","markdown")?, profile: scalar(d,id,"render_profile","html")?, config: move d }
+        format: scalar(d,id,"input_format","markdown")?, profile: move profile, config: move d }
 }
