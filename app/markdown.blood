@@ -1,5 +1,1624 @@
 namespace rk
 
+@derive(Copy)
+priv struct Range {
+    priv start: u64,
+    priv end: u64,
+}
+
+priv struct Edit {
+    priv start: u64,
+    priv end: u64,
+    priv text: str,
+}
+
+priv struct Ev {
+    priv kind: u64,
+    priv src_start: u64,
+    priv src_end: u64,
+    priv level: u64,
+    priv norm: str,
+    priv fresh: bool,
+    priv quote_start: u64,
+    priv quote_depth: u64,
+}
+
+@derive(Copy)
+priv struct QuoteState {
+    priv fresh: bool,
+    priv start: u64,
+}
+
+priv struct State {
+    priv prefix: str,
+    priv callout: str,
+    priv comment: str,
+    priv tables: Map<str, str>,
+    priv raws: Map<str, str>,
+    priv tags: Map<str, str>,
+    priv sentinels: Map<str, str>,
+    priv next_table: u64,
+    priv next_raw: u64,
+    priv next_tag: u64,
+    priv next_sentinel: u64,
+}
+
+priv fn is_ascii_letter(b: u8) -> bool { (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') }
+priv fn is_ascii_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+priv fn is_ascii_punct(b: u8) -> bool {
+    (b >= 33 && b <= 47) || (b >= 58 && b <= 64) || (b >= 91 && b <= 96) || (b >= 123 && b <= 126)
+}
+priv fn is_ws(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 11 || b == 12 }
+priv fn is_tag_char(b: u8) -> bool { is_ascii_letter(b) || is_ascii_digit(b) || b == '-' }
+
+priv fn at(s: str, i: u64, lit: str) -> bool {
+    if i + lit.len() > s.len() { return false }
+    for k in 0..lit.len() { if s.byte(i + k) != lit.byte(k) { return false } }
+    true
+}
+
+priv fn lower_ascii(s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            out.push_byte(b + 32)
+            i += 1
+        } else if b < 128 {
+            out.push_byte(b)
+            i += 1
+        } else {
+            let clen = char_len(b)
+            out.push(s[i..i + clen])
+            i += clen
+        }
+    }
+    out
+}
+
+priv fn html_escape(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+priv fn apply_edits(src: str, mut edits: Vec<Edit>) -> str fails { Problem } {
+    if edits.is_empty() { return src.clone() }
+    edits.sort_by(|a: Edit, b: Edit| -> std.Ordering {
+        if a.start != b.start { return if a.start < b.start { std.Ordering.Less } else { std.Ordering.Greater } }
+        if a.end != b.end { return if a.end < b.end { std.Ordering.Less } else { std.Ordering.Greater } }
+        std.Ordering.Equal
+    })
+    let out = ""
+    let pos: u64 = 0
+    for e in edits {
+        if e.start < pos || e.end < e.start || e.end > src.len() { fail error("internal overlapping edit") }
+        out.push(src[pos..e.start])
+        out.push(e.text)
+        pos = e.end
+    }
+    out.push(src[pos..src.len()])
+    out
+}
+
+priv fn State.new(source: str) -> State {
+    let prefix = "RKPH"
+    while source.contains(prefix) { prefix.push("X") }
+    State {
+        callout: "${prefix}CALLOUT",
+        comment: "${prefix}M",
+        prefix: prefix,
+        tables: Map.new(),
+        raws: Map.new(),
+        tags: Map.new(),
+        sentinels: Map.new(),
+        next_table: 0,
+        next_raw: 0,
+        next_tag: 0,
+        next_sentinel: 0,
+    }
+}
+
+priv fn new_table(mut st: State) -> str {
+    let n = st.next_table
+    st.next_table += 1
+    "<!--${st.prefix}T${n}-->"
+}
+
+priv fn new_raw(mut st: State) -> str {
+    let n = st.next_raw
+    st.next_raw += 1
+    "<!--${st.prefix}R${n}-->"
+}
+
+priv fn new_tag(mut st: State) -> str {
+    let n = st.next_tag
+    st.next_tag += 1
+    "<${st.prefix}G${n}>"
+}
+
+priv fn find_seq(s: str, from: u64, needle: str) -> u64 {
+    s.find_from(needle, from) ?? s.len()
+}
+
+priv fn autolink_end(s: str, i: u64) -> Option<u64> {
+    if i >= s.len() || s.byte(i) != '<' { return .None }
+    let gt = find_seq(s, i + 1, ">")
+    if gt >= s.len() { return .None }
+    let inner = s[i + 1..gt]
+    if inner.is_empty() { return .None }
+    for k in 0..inner.len() {
+        let b = inner.byte(k)
+        if is_ws(b) || b < 32 || b == '<' { return .None }
+    }
+    let colon = inner.find(":") ?? inner.len()
+    if colon < inner.len() && colon >= 2 && colon <= 32 {
+        let first = inner.byte(0)
+        if is_ascii_letter(first) {
+            let ok = for k in 1..colon {
+                let b = inner.byte(k)
+                if !(is_ascii_letter(b) || is_ascii_digit(b) || b == '+' || b == '.' || b == '-') { break false }
+            } else { true }
+            if ok { return .Some(gt + 1) }
+        }
+    }
+    let at = inner.find("@") ?? inner.len()
+    if at > 0 && at + 1 < inner.len() {
+        let dot = inner.find_from(".", at + 1) ?? inner.len()
+        if dot > at + 1 && dot + 1 < inner.len() { return .Some(gt + 1) }
+    }
+    .None
+}
+
+priv fn raw_html_end(s: str, i: u64) -> Option<u64> {
+    let n = s.len
+    if i >= n || s.byte(i) != '<' { return .None }
+    if at(s, i, "<!--") {
+        let end = find_seq(s, i + 4, "-->")
+        if end < n { return .Some(end + 3) }
+        return .None
+    }
+    if at(s, i, "<?") {
+        let end = find_seq(s, i + 2, "?>")
+        if end < n { return .Some(end + 2) }
+        return .None
+    }
+    if at(s, i, "<![CDATA[") {
+        let end = find_seq(s, i + 9, "]]>")
+        if end < n { return .Some(end + 3) }
+        return .None
+    }
+    if i + 2 < n && s.byte(i + 1) == '!' && is_ascii_letter(s.byte(i + 2)) {
+        let end = find_seq(s, i + 2, ">")
+        if end < n { return .Some(end + 1) }
+        return .None
+    }
+    if i + 2 < n && s.byte(i + 1) == '/' && is_ascii_letter(s.byte(i + 2)) {
+        let j = i + 3
+        while j < n && is_tag_char(s.byte(j)) { j += 1 }
+        while j < n && is_ws(s.byte(j)) { j += 1 }
+        if j < n && s.byte(j) == '>' { return .Some(j + 1) }
+        return .None
+    }
+    if i + 1 < n && is_ascii_letter(s.byte(i + 1)) {
+        let j = i + 2
+        while j < n && is_tag_char(s.byte(j)) { j += 1 }
+        loop {
+            while j < n && is_ws(s.byte(j)) { j += 1 }
+            if j >= n { return .None }
+            if s.byte(j) == '>' { return .Some(j + 1) }
+            if s.byte(j) == '/' && j + 1 < n && s.byte(j + 1) == '>' { return .Some(j + 2) }
+            let b = s.byte(j)
+            if !(is_ascii_letter(b) || b == '_' || b == ':') { return .None }
+            j += 1
+            while j < n && (is_ascii_letter(s.byte(j)) || is_ascii_digit(s.byte(j)) || s.byte(j) == '_' || s.byte(j) == '.' || s.byte(j) == ':' || s.byte(j) == '-') { j += 1 }
+            while j < n && is_ws(s.byte(j)) { j += 1 }
+            if j < n && s.byte(j) == '=' {
+                j += 1
+                while j < n && is_ws(s.byte(j)) { j += 1 }
+                if j >= n { return .None }
+                let q = s.byte(j)
+                if q == 34 || q == 39 {
+                    j += 1
+                    while j < n && s.byte(j) != q { j += 1 }
+                    if j >= n { return .None }
+                    j += 1
+                } else {
+                    let start = j
+                    while j < n {
+                        let c = s.byte(j)
+                        if is_ws(c) || c == '>' || c == 34 || c == 39 || c == '=' || c == '<' || c == '`' { break }
+                        j += 1
+                    }
+                    if j == start { return .None }
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn code_span_end(s: str, i: u64) -> Option<u64> {
+    if i >= s.len() || s.byte(i) != '`' { return .None }
+    let n = s.len
+    let run: u64 = 0
+    while i + run < n && s.byte(i + run) == '`' { run += 1 }
+    let j = i + run
+    while j < n {
+        let hit = s.find_from("`", j) ?? n
+        if hit >= n { return .None }
+        let m: u64 = 0
+        while hit + m < n && s.byte(hit + m) == '`' { m += 1 }
+        if m == run { return .Some(hit + m) }
+        j = hit + m
+    }
+    .None
+}
+
+priv fn link_target_end(s: str, i: u64) -> Option<u64> {
+    let n = s.len
+    if i >= n || s.byte(i) != '(' { return .None }
+    let j = i + 1
+    while j < n && is_ws(s.byte(j)) { j += 1 }
+    if j < n && s.byte(j) == '<' {
+        j += 1
+        while j < n && s.byte(j) != '>' && s.byte(j) != '\n' { j += 1 }
+        if j >= n || s.byte(j) != '>' { return .None }
+        j += 1
+    } else {
+        let depth: u64 = 0
+        while j < n {
+            let b = s.byte(j)
+            if b == '\\' && j + 1 < n { j += 2; continue }
+            if b == '(' { depth += 1; j += 1; continue }
+            if b == ')' {
+                if depth == 0 { break }
+                depth -= 1
+                j += 1
+                continue
+            }
+            if is_ws(b) { break }
+            j += 1
+        }
+    }
+    while j < n && is_ws(s.byte(j)) { j += 1 }
+    if j < n && s.byte(j) == ')' { return .Some(j + 1) }
+    if j < n && (s.byte(j) == 34 || s.byte(j) == 39 || s.byte(j) == '(') {
+        let q = s.byte(j)
+        let close = if q == '(' { ')' } else { q }
+        j += 1
+        while j < n {
+            let b = s.byte(j)
+            if b == '\\' && j + 1 < n { j += 2; continue }
+            if b == close { j += 1; break }
+            j += 1
+        }
+        while j < n && is_ws(s.byte(j)) { j += 1 }
+        if j < n && s.byte(j) == ')' { return .Some(j + 1) }
+    }
+    .None
+}
+
+priv fn ref_label_end(s: str, i: u64) -> Option<u64> {
+    let n = s.len
+    if i >= n || s.byte(i) != '[' { return .None }
+    let j = i + 1
+    while j < n {
+        let b = s.byte(j)
+        if b == '\\' && j + 1 < n { j += 2; continue }
+        if b == ']' { return .Some(j + 1) }
+        if b == '[' { return .None }
+        j += 1
+    }
+    .None
+}
+
+priv fn collect_events(src: str) -> Vec<Ev> {
+    let events: Vec<Ev> = []
+    let quotes: Vec<QuoteState> = []
+    md.parse_events(src, .CommonMark) { batch, _inl => {
+        let bt = std.text.from_utf8_lossy(batch.text)
+        for i in 0..batch.events.len {
+            let ev = batch.events[i]
+            let src_span = batch.sources[i]
+            let qd = quotes.len()
+            let fresh = qd > 0 && quotes[qd - 1].fresh
+            let qs = if qd > 0 { quotes[qd - 1].start } else { 0 }
+            match ev {
+                .Quote { count } => {
+                    if qd > 0 { quotes[qd - 1].fresh = false }
+                    for _ in 0..count { quotes.push(QuoteState { fresh: true, start: src_span.start }) }
+                    events.push(Ev { kind: 4, src_start: src_span.start, src_end: src_span.end, level: count, norm: "", fresh: false, quote_start: 0, quote_depth: qd })
+                }
+                .EndQuote { count } => {
+                    for _ in 0..count {
+                        let _ = quotes.pop() catch { NotFound { .. } => QuoteState { fresh: false, start: 0 } }
+                    }
+                    events.push(Ev { kind: 5, src_start: src_span.start, src_end: src_span.end, level: count, norm: "", fresh: false, quote_start: 0, quote_depth: qd })
+                }
+                .Item { .. } => {
+                    if qd > 0 { quotes[qd - 1].fresh = false }
+                    events.push(Ev { kind: 6, src_start: src_span.start, src_end: src_span.end, level: 0, norm: "", fresh: false, quote_start: 0, quote_depth: qd })
+                }
+                .EndItem => {
+                    events.push(Ev { kind: 7, src_start: src_span.start, src_end: src_span.end, level: 0, norm: "", fresh: false, quote_start: 0, quote_depth: qd })
+                }
+                .EndList { .. } => {
+                    events.push(Ev { kind: 8, src_start: src_span.start, src_end: src_span.end, level: 0, norm: "", fresh: false, quote_start: 0, quote_depth: qd })
+                }
+                .Rule => {
+                    if qd > 0 { quotes[qd - 1].fresh = false }
+                    events.push(Ev { kind: 9, src_start: src_span.start, src_end: src_span.end, level: 0, norm: "", fresh: false, quote_start: 0, quote_depth: qd })
+                }
+                .Para { text, .. } => {
+                    let norm = bt[text.start..text.end].clone()
+                    events.push(Ev { kind: 0, src_start: src_span.start, src_end: src_span.end, level: 0, norm: norm, fresh: fresh, quote_start: qs, quote_depth: qd })
+                    if qd > 0 { quotes[qd - 1].fresh = false }
+                }
+                .Heading { level, text } => {
+                    let norm = bt[text.start..text.end].clone()
+                    events.push(Ev { kind: 1, src_start: src_span.start, src_end: src_span.end, level: level, norm: norm, fresh: fresh, quote_start: qs, quote_depth: qd })
+                    if qd > 0 { quotes[qd - 1].fresh = false }
+                }
+                .Code { text, .. } => {
+                    let norm = bt[text.start..text.end].clone()
+                    events.push(Ev { kind: 2, src_start: src_span.start, src_end: src_span.end, level: 0, norm: norm, fresh: fresh, quote_start: qs, quote_depth: qd })
+                    if qd > 0 { quotes[qd - 1].fresh = false }
+                }
+                .Raw { text } => {
+                    let norm = bt[text.start..text.end].clone()
+                    events.push(Ev { kind: 3, src_start: src_span.start, src_end: src_span.end, level: 0, norm: norm, fresh: fresh, quote_start: qs, quote_depth: qd })
+                    if qd > 0 { quotes[qd - 1].fresh = false }
+                }
+                .Table { text, .. } => {
+                    let norm = bt[text.start..text.end].clone()
+                    events.push(Ev { kind: 10, src_start: src_span.start, src_end: src_span.end, level: 0, norm: norm, fresh: fresh, quote_start: qs, quote_depth: qd })
+                    if qd > 0 { quotes[qd - 1].fresh = false }
+                }
+            }
+        }
+    }}
+    events
+}
+
+priv fn strip_comments_simple(text: str) -> str fails { Problem } {
+    if !text.contains("%%") { return text.clone() }
+    let out = ""
+    let pos: u64 = 0
+    while pos < text.len() {
+        let start = text.find_from("%%", pos) ?? text.len()
+        out.push(text[pos..start])
+        if start == text.len() { break }
+        let end = text.find_from("%%", start + 2) ?? text.len()
+        if end == text.len() { fail error("unclosed %% private comment, refusing to publish") }
+        pos = end + 2
+    }
+    out
+}
+
+priv fn char_len(b: u8) -> u64 {
+    if b < 128 { return 1 }
+    if b >= 240 { return 4 }
+    if b >= 224 { return 3 }
+    if b >= 192 { return 2 }
+    1
+}
+
+priv fn line_is_blank(line: str) -> bool {
+    for i in 0..line.len() {
+        let b = line.byte(i)
+        if b != ' ' && b != '\t' && b != '\r' { return false }
+    }
+    true
+}
+
+priv fn leading_spaces(line: str) -> u64 {
+    let i: u64 = 0
+    while i < line.len() && line.byte(i) == ' ' { i += 1 }
+    i
+}
+
+@derive(Copy)
+priv struct LineInfo {
+    priv content_start: u64,
+    priv quote_depth: u64,
+    priv quote_prefix_len: u64,
+    priv is_list_item: bool,
+    priv marker_indent: u64,
+    priv leading: u64,
+}
+
+priv fn line_info(line: str) -> LineInfo {
+    let n = line.len
+    let leading = leading_spaces(line)
+    let i: u64 = 0
+    while i < n && line.byte(i) == ' ' && i < 3 { i += 1 }
+    let quote_depth: u64 = 0
+    let quote_prefix_len: u64 = 0
+    let is_list_item = false
+    let marker_indent: u64 = 0
+    let any_marker = false
+    loop {
+        if i < n && line.byte(i) == '>' {
+            quote_depth += 1
+            any_marker = true
+            i += 1
+            if i < n && line.byte(i) == ' ' { i += 1 }
+            quote_prefix_len = i
+            while i < n && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+            continue
+        }
+        if i < n {
+            let b = line.byte(i)
+            if (b == '-' || b == '*' || b == '+') && i + 1 < n && (line.byte(i + 1) == ' ' || line.byte(i + 1) == '\t') {
+                marker_indent = i
+                is_list_item = true
+                any_marker = true
+                i += 2
+                while i < n && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+                continue
+            }
+            if b >= '0' && b <= '9' {
+                let j = i
+                while j < n && line.byte(j) >= '0' && line.byte(j) <= '9' { j += 1 }
+                if j < n && (line.byte(j) == '.' || line.byte(j) == ')') && j + 1 < n && (line.byte(j + 1) == ' ' || line.byte(j + 1) == '\t') {
+                    marker_indent = i
+                    is_list_item = true
+                    any_marker = true
+                    i = j + 2
+                    while i < n && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+                    continue
+                }
+            }
+        }
+        break
+    }
+    let content_start = if any_marker { i } else { leading }
+    LineInfo { content_start: content_start, quote_depth: quote_depth, quote_prefix_len: quote_prefix_len, is_list_item: is_list_item, marker_indent: marker_indent, leading: leading }
+}
+
+priv fn container_prefix_len(line: str) -> u64 {
+    let n = line.len
+    let i: u64 = 0
+    while i < n && line.byte(i) == ' ' && i < 3 { i += 1 }
+    let last: u64 = 0
+    loop {
+        if i < n && line.byte(i) == '>' {
+            i += 1
+            if i < n && line.byte(i) == ' ' { i += 1 }
+            last = i
+            while i < n && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+            continue
+        }
+        if i < n {
+            let b = line.byte(i)
+            if (b == '-' || b == '*' || b == '+') && i + 1 < n && (line.byte(i + 1) == ' ' || line.byte(i + 1) == '\t') {
+                i += 2
+                last = i
+                while i < n && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+                continue
+            }
+            if b >= '0' && b <= '9' {
+                let j = i
+                while j < n && line.byte(j) >= '0' && line.byte(j) <= '9' { j += 1 }
+                if j < n && (line.byte(j) == '.' || line.byte(j) == ')') && j + 1 < n && (line.byte(j + 1) == ' ' || line.byte(j + 1) == '\t') {
+                    i = j + 2
+                    last = i
+                    while i < n && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+                    continue
+                }
+            }
+        }
+        break
+    }
+    last
+}
+
+priv fn fence_start(line: str) -> Option<(u8, u64)> {
+    let n = line.len
+    let i: u64 = 0
+    while i < n && line.byte(i) == ' ' && i < 3 { i += 1 }
+    if i >= n { return .None }
+    let ch = line.byte(i)
+    if ch != '`' && ch != '~' { return .None }
+    let run: u64 = 0
+    while i + run < n && line.byte(i + run) == ch { run += 1 }
+    if run < 3 { return .None }
+    if ch == '`' {
+        for k in i + run..n {
+            if line.byte(k) == '`' { return .None }
+        }
+    }
+    .Some((ch, run))
+}
+
+priv fn fence_close(line: str, ch: u8, len: u64) -> bool {
+    let n = line.len
+    let i: u64 = 0
+    while i < n && line.byte(i) == ' ' && i < 3 { i += 1 }
+    let run: u64 = 0
+    while i + run < n && line.byte(i + run) == ch { run += 1 }
+    if run < len { return false }
+    for k in i + run..n {
+        let b = line.byte(k)
+        if b != ' ' && b != '\t' && b != '\r' { return false }
+    }
+    true
+}
+
+priv fn block_tag(name: str) -> bool {
+    for t in ["address","article","aside","base","basefont","blockquote","body","caption","center","col","colgroup","dd","details","dialog","dir","div","dl","dt","fieldset","figcaption","figure","footer","form","frame","frameset","h1","h2","h3","h4","h5","h6","head","header","hr","html","iframe","legend","li","link","main","menu","menuitem","nav","noframes","ol","optgroup","option","p","param","search","section","summary","table","tbody","td","tfoot","th","thead","title","tr","track","ul"] {
+        if name == t { return true }
+    }
+    false
+}
+
+priv fn raw_html_block_start(line: str) -> Option<u64> {
+    let n = line.len
+    let i: u64 = 0
+    while i < n && line.byte(i) == ' ' && i < 3 { i += 1 }
+    if i >= n || line.byte(i) != '<' { return .None }
+    if at(line, i, "<!--") { return .Some(2) }
+    if at(line, i, "<?") { return .Some(3) }
+    if at(line, i, "<![CDATA[") { return .Some(5) }
+    if i + 2 < n && line.byte(i + 1) == '!' && is_ascii_letter(line.byte(i + 2)) { return .Some(4) }
+    let j = i + 1
+    let closing = j < n && line.byte(j) == '/'
+    if closing { j += 1 }
+    let start = j
+    while j < n && is_tag_char(line.byte(j)) { j += 1 }
+    if j == start { return .None }
+    let name = lower_ascii(line[start..j].clone())
+    if !closing {
+        if name == "script" || name == "pre" || name == "style" || name == "textarea" {
+            if j >= n || line.byte(j) == ' ' || line.byte(j) == '\t' || line.byte(j) == '>' { return .Some(1) }
+        }
+    }
+    if block_tag(name) {
+        if j >= n || line.byte(j) == ' ' || line.byte(j) == '\t' || line.byte(j) == '>' || (line.byte(j) == '/' && j + 1 < n && line.byte(j + 1) == '>') {
+            return .Some(6)
+        }
+    }
+    if !closing {
+        if raw_html_end(line, i) is .Some(end) {
+            let k: u64 = end
+            while k < n && (line.byte(k) == ' ' || line.byte(k) == '\t' || line.byte(k) == '\r') { k += 1 }
+            if k == n { return .Some(7) }
+        }
+    }
+    .None
+}
+
+priv fn raw_html_block_end(line: str, kind: u64) -> bool {
+    if kind == 2 { return line.contains("-->") }
+    if kind == 3 { return line.contains("?>") }
+    if kind == 4 { return line.contains(">") }
+    if kind == 5 { return line.contains("]]>") }
+    if kind == 1 {
+        let low = lower_ascii(line)
+        return low.contains("</script>") || low.contains("</pre>") || low.contains("</style>") || low.contains("</textarea>")
+    }
+    false
+}
+
+priv fn find_inline_closer(line: str, from: u64) -> u64 {
+    let n = line.len
+    let i = from
+    while i < n {
+        let b = line.byte(i)
+        if b == '\\' && i + 1 < n && is_ascii_punct(line.byte(i + 1)) { i += 2; continue }
+        if b == '`' {
+            if code_span_end(line, i) is .Some(end) { i = end; continue }
+            let j = i
+            while j < n && line.byte(j) == '`' { j += 1 }
+            i = j
+            continue
+        }
+        if b == '<' {
+            if autolink_end(line, i) is .Some(end) { i = end; continue }
+            if raw_html_end(line, i) is .Some(end) { i = end; continue }
+            i += 1
+            continue
+        }
+        if b == ']' && i + 1 < n {
+            let nb = line.byte(i + 1)
+            if nb == '(' {
+                if link_target_end(line, i + 1) is .Some(end) { i = end; continue }
+            }
+            if nb == '[' {
+                if ref_label_end(line, i + 1) is .Some(end) { i = end; continue }
+            }
+            i += 1
+            continue
+        }
+        if b == '%' {
+            let run: u64 = 0
+            while i + run < n && line.byte(i + run) == '%' { run += 1 }
+            if run == 2 { return i }
+            i += run
+            continue
+        }
+        i += 1
+    }
+    n
+}
+
+priv fn has_inline_closer(line: str, from: u64) -> bool {
+    find_inline_closer(line, from) < line.len()
+}
+
+priv fn strip_block_comments(src: str) -> str fails { Problem } {
+    if !src.contains("%%") { return src.clone() }
+    let lines = src.split("\n")
+    let out: Vec<str> = []
+    let in_fence = false
+    let fence_ch: u8 = 0
+    let fence_len: u64 = 0
+    let in_raw = false
+    let raw_kind: u64 = 0
+    let in_indented = false
+    let prev_blank = true
+    let list_stack: Vec<(u64, u64)> = []
+    let prev_quote: u64 = 0
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i]
+        if in_fence {
+            out.push(line.clone())
+            if fence_close(line, fence_ch, fence_len) { in_fence = false }
+            prev_blank = false
+            i += 1
+            continue
+        }
+        if in_raw {
+            if raw_kind == 6 || raw_kind == 7 {
+                if line_is_blank(line) {
+                    in_raw = false
+                    prev_blank = true
+                    out.push(line.clone())
+                    i += 1
+                    continue
+                }
+                out.push(line.clone())
+                prev_blank = false
+                i += 1
+                continue
+            }
+            out.push(line.clone())
+            if raw_html_block_end(line, raw_kind) { in_raw = false }
+            prev_blank = false
+            i += 1
+            continue
+        }
+        if line_is_blank(line) {
+            out.push(line.clone())
+            prev_blank = true
+            in_indented = false
+            list_stack.clear()
+            i += 1
+            continue
+        }
+        let lead = leading_spaces(line)
+        if lead >= 4 && (prev_blank || in_indented) {
+            out.push(line.clone())
+            in_indented = true
+            prev_blank = false
+            i += 1
+            continue
+        }
+        in_indented = false
+        if fence_start(line) is .Some((ch, len)) {
+            in_fence = true
+            fence_ch = ch
+            fence_len = len
+            out.push(line.clone())
+            prev_blank = false
+            i += 1
+            continue
+        }
+        if raw_html_block_start(line) is .Some(kind) {
+            out.push(line.clone())
+            prev_blank = false
+            if kind == 1 || kind == 2 || kind == 3 || kind == 4 || kind == 5 {
+                if raw_html_block_end(line, kind) { in_raw = false } else { in_raw = true; raw_kind = kind }
+            } else {
+                in_raw = true
+                raw_kind = kind
+            }
+            i += 1
+            continue
+        }
+        let info = line_info(line)
+        if info.quote_depth < prev_quote { list_stack.clear() }
+        prev_quote = info.quote_depth
+        if info.is_list_item {
+            while list_stack.len() > 0 && list_stack[list_stack.len() - 1].0 >= info.marker_indent {
+                let _pair: (u64, u64) = list_stack.pop() catch { NotFound { .. } => (0, 0) }
+            }
+            list_stack.push((info.marker_indent, info.content_start))
+        } else {
+            while list_stack.len() > 0 && list_stack[list_stack.len() - 1].1 > info.leading {
+                let _pair: (u64, u64) = list_stack.pop() catch { NotFound { .. } => (0, 0) }
+            }
+        }
+        let cs = info.content_start
+        let is_block = cs + 2 <= line.len() && line.byte(cs) == '%' && line.byte(cs + 1) == '%'
+            && (cs + 2 >= line.len() || line.byte(cs + 2) != '%')
+            && (cs == 0 || line.byte(cs - 1) != '%')
+            && (cs == 0 || line.byte(cs - 1) != '\\')
+            && !has_inline_closer(line, cs + 2)
+        if !is_block {
+            out.push(line.clone())
+            prev_blank = false
+            i += 1
+            continue
+        }
+        let doc_level = info.quote_depth == 0 && list_stack.len() == 0
+        let opener_quote = info.quote_depth
+        let opener_content = info.content_start
+        let opener_marker = info.marker_indent
+        let opener_in_list = list_stack.len() > 0
+        let j = i + 1
+        let close_line: u64 = lines.len()
+        let close_pos: u64 = 0
+        while j < lines.len() {
+            let lj = lines[j]
+            if !doc_level {
+                if line_is_blank(lj) { break }
+                let ij = line_info(lj)
+                if opener_quote > 0 && ij.quote_depth < opener_quote { break }
+                if opener_in_list {
+                    if ij.is_list_item && ij.marker_indent <= opener_marker { break }
+                    if !ij.is_list_item && ij.leading < opener_content { break }
+                }
+            }
+            let pos = find_inline_closer(lj, 0)
+            if pos < lj.len() {
+                close_line = j
+                close_pos = pos
+                break
+            }
+            j += 1
+        }
+        let prefix = if doc_level { "" } else { line[0..cs].clone() }
+        if close_line < lines.len() {
+            let after = close_line + 1
+            if doc_level {
+                if out.len() > 0 && after < lines.len() && !line_is_blank(lines[after]) { out.push("") }
+                let lc = lines[close_line]
+                let rem = lc[close_pos + 2..lc.len()].clone()
+                if rem.len() > 0 { out.push(rem) }
+            } else {
+                if prefix.len() > 0 { out.push(prefix.clone()) }
+                if opener_quote > 0 && out.len() > 1 && after < lines.len() && !line_is_blank(lines[after]) { out.push(prefix.clone()) }
+                let lc = lines[close_line]
+                let rem = lc[close_pos + 2..lc.len()].clone()
+                if rem.len() > 0 {
+                    let ci = line_info(lc)
+                    let cp = lc[0..ci.content_start].clone()
+                    out.push("${cp}${rem}")
+                }
+            }
+            i = after
+            prev_blank = false
+            continue
+        }
+        if doc_level {
+            fail error("unclosed %% private comment, refusing to publish")
+        }
+        if prefix.len() > 0 { out.push(prefix) }
+        i = j
+        prev_blank = false
+        continue
+    }
+    let result = ""
+    for k in 0..out.len() {
+        if k > 0 { result.push("\n") }
+        result.push(out[k])
+    }
+    result
+}
+
+priv fn strip_inline_comments_with(text: str, token: str) -> str fails { Problem } {
+    if !text.contains("%%") { return text.clone() }
+    let out = ""
+    let n = text.len
+    let i: u64 = 0
+    let line_start = true
+    while i < n {
+        let b = text.byte(i)
+        if b == '\n' {
+            out.push_byte('\n')
+            i += 1
+            line_start = true
+            continue
+        }
+        if line_start {
+            let k: u64 = i
+            while k < n && text.byte(k) == ' ' && k - i < 3 { k += 1 }
+            if k < n && text.byte(k) == '[' {
+                let le = text.find_from("\n", k) ?? n
+                let line = text[k..le]
+                if line.contains("]:") && !(k + 1 < n && text.byte(k + 1) == '^') {
+                    out.push(text[i..le])
+                    i = le
+                    line_start = false
+                    continue
+                }
+            }
+            line_start = false
+        }
+        if b == '\\' && i + 1 < n && is_ascii_punct(text.byte(i + 1)) {
+            out.push(text[i..i + 2])
+            i += 2
+            continue
+        }
+        if b == '`' {
+            if code_span_end(text, i) is .Some(end) {
+                out.push(text[i..end])
+                i = end
+                continue
+            }
+            let j = i
+            while j < n && text.byte(j) == '`' { j += 1 }
+            out.push(text[i..j])
+            i = j
+            continue
+        }
+        if b == '<' {
+            if autolink_end(text, i) is .Some(end) {
+                out.push(text[i..end])
+                i = end
+                continue
+            }
+            if raw_html_end(text, i) is .Some(end) {
+                out.push(text[i..end])
+                i = end
+                continue
+            }
+            out.push("<")
+            i += 1
+            continue
+        }
+        if b == ']' && i + 1 < n {
+            let nb = text.byte(i + 1)
+            if nb == '(' {
+                if link_target_end(text, i + 1) is .Some(end) {
+                    out.push(text[i..end])
+                    i = end
+                    continue
+                }
+            }
+            if nb == '[' {
+                if ref_label_end(text, i + 1) is .Some(end) {
+                    out.push(text[i..end])
+                    i = end
+                    continue
+                }
+            }
+            out.push("]")
+            i += 1
+            continue
+        }
+        if b == '%' {
+            let run: u64 = 0
+            while i + run < n && text.byte(i + run) == '%' { run += 1 }
+            if run != 2 {
+                out.push(text[i..i + run])
+                i += run
+                continue
+            }
+            let line_end = text.find_from("\n", i) ?? n
+            let close = find_inline_closer(text[i + 2..line_end], 0)
+            if close >= line_end - (i + 2) {
+                fail error("unclosed %% private comment, refusing to publish")
+            }
+            out.push(token)
+            i = i + 2 + close + 2
+            continue
+        }
+        let clen = char_len(b)
+        out.push(text[i..i + clen])
+        i += clen
+    }
+    out
+}
+
+priv fn strip_inline_comments(text: str, mut st: State) -> str fails { Problem } {
+    strip_inline_comments_with(text, st.comment)?
+}
+
+priv fn redact(text: str, markdown_code: bool) -> str fails { Problem } {
+    if !text.contains("%%") { return text.clone() }
+    if !markdown_code { return strip_comments_simple(text)? }
+    strip_inline_comments_with(text, "")?
+}
+
+@derive(Copy)
+priv struct Delim {
+    priv pos: u64,
+    priv open: bool,
+    priv close: bool,
+}
+
+@derive(Copy)
+priv struct Pair {
+    priv open: u64,
+    priv close: u64,
+}
+
+priv fn emoji_color(s: str, pos: u64) -> (str, u64) {
+    if at(s, pos, "🔴") { return ("red", 4) }
+    if at(s, pos, "🟠") { return ("orange", 4) }
+    if at(s, pos, "🟡") { return ("yellow", 4) }
+    if at(s, pos, "🟢") { return ("green", 4) }
+    if at(s, pos, "🔵") { return ("blue", 4) }
+    if at(s, pos, "🟣") { return ("purple", 4) }
+    ("", 0)
+}
+
+priv fn emoji_for(color: str) -> str {
+    if color == "red" { return "🔴" }
+    if color == "orange" { return "🟠" }
+    if color == "yellow" { return "🟡" }
+    if color == "green" { return "🟢" }
+    if color == "blue" { return "🔵" }
+    if color == "purple" { return "🟣" }
+    ""
+}
+
+priv fn scan_highlights(s: str, base: u64, mut st: State, mut edits: Vec<Edit>) {
+    let delims: Vec<Delim> = []
+    let n = s.len
+    let i: u64 = 0
+    while i < n {
+        let b = s.byte(i)
+        if b == '\\' && i + 1 < n && is_ascii_punct(s.byte(i + 1)) { i += 2; continue }
+        if b == '`' {
+            if code_span_end(s, i) is .Some(end) { i = end; continue }
+            let j = i
+            while j < n && s.byte(j) == '`' { j += 1 }
+            i = j
+            continue
+        }
+        if b == '<' {
+            if autolink_end(s, i) is .Some(end) { i = end; continue }
+            if raw_html_end(s, i) is .Some(end) { i = end; continue }
+            i += 1
+            continue
+        }
+        if b == ']' && i + 1 < n {
+            let nb = s.byte(i + 1)
+            if nb == '(' {
+                if link_target_end(s, i + 1) is .Some(end) { i = end; continue }
+            }
+            if nb == '[' {
+                if ref_label_end(s, i + 1) is .Some(end) { i = end; continue }
+            }
+            i += 1
+            continue
+        }
+        if b == '=' {
+            let run: u64 = 0
+            while i + run < n && s.byte(i + run) == '=' { run += 1 }
+            if run == 2 {
+                let prev_ok = i > 0 && !is_ws(s.byte(i - 1))
+                let next_ok = i + 2 < n && !is_ws(s.byte(i + 2))
+                delims.push(Delim { pos: i, open: next_ok, close: prev_ok })
+            }
+            i += run
+            continue
+        }
+        i += 1
+    }
+    let stack: Vec<u64> = []
+    let pairs: Vec<Pair> = []
+    for di in 0..delims.len() {
+        let d = delims[di]
+        if d.close && stack.len() > 0 {
+            let oi = stack.pop() ?? 0
+            pairs.push(Pair { open: delims[oi].pos, close: d.pos })
+        } else if d.open {
+            stack.push(di)
+        }
+    }
+    for p in pairs {
+        let (color, elen) = emoji_color(s, p.open + 2)
+        let nid = st.next_sentinel
+        st.next_sentinel += 1
+        let open_tok = "^${st.prefix}H${nid}O^"
+        let close_tok = "^${st.prefix}H${nid}C^"
+        st.sentinels.insert(open_tok.clone(), "O:${color}")
+        st.sentinels.insert(close_tok.clone(), "C")
+        edits.push(Edit { start: base + p.open, end: base + p.open + 2 + elen, text: open_tok })
+        edits.push(Edit { start: base + p.close, end: base + p.close + 2, text: close_tok })
+    }
+}
+
+priv fn convert_highlights(src: str, mut st: State) -> str fails { Problem } {
+    let events = collect_events(src)
+    let edits: Vec<Edit> = []
+    for ev in events {
+        if ev.kind == 0 || ev.kind == 1 {
+            if ev.src_end > ev.src_start {
+                scan_highlights(src[ev.src_start..ev.src_end], ev.src_start, mut st, mut edits)
+            }
+        }
+    }
+    apply_edits(src, mut edits)?
+}
+
+priv fn has_unescaped_pipe(line: str) -> bool {
+    let n = line.len
+    let i: u64 = 0
+    while i < n {
+        let b = line.byte(i)
+        if b == '\\' && i + 1 < n { i += 2; continue }
+        if b == '|' { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn ends_unescaped_pipe(t: str) -> bool {
+    if t.len() == 0 || t.byte(t.len() - 1) != '|' { return false }
+    let bs: u64 = 0
+    let i = t.len() - 1
+    while i > 0 && t.byte(i - 1) == '\\' { bs += 1; i -= 1 }
+    bs % 2 == 0
+}
+
+priv fn split_cells(line: str) -> Vec<str> {
+    let t = line.trim()
+    let parts: Vec<str> = []
+    let cur = ""
+    let n = t.len
+    let seg: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let b = t.byte(i)
+        if b == '\\' && i + 1 < n {
+            i += 2
+            continue
+        }
+        if b == '|' {
+            cur.push(t[seg..i])
+            parts.push(cur)
+            cur = ""
+            i += 1
+            seg = i
+            continue
+        }
+        i += 1
+    }
+    cur.push(t[seg..n])
+    parts.push(cur)
+    let leading = t.len() > 0 && t.byte(0) == '|'
+    let trailing = ends_unescaped_pipe(t)
+    let start: u64 = 0
+    let end = parts.len()
+    if leading && start < end { start += 1 }
+    if trailing && start < end { end -= 1 }
+    let out: Vec<str> = []
+    if start >= end {
+        out.push("")
+    } else {
+        for k in start..end { out.push(parts[k].trim().clone()) }
+    }
+    out
+}
+
+priv fn delimiter_align(cell: str) -> Option<str> {
+    let t = cell.trim()
+    if t.len() == 0 { return .None }
+    let left = t.byte(0) == ':'
+    let right = t.byte(t.len() - 1) == ':'
+    let start: u64 = if left { 1 } else { 0 }
+    let end: u64 = if right { t.len() - 1 } else { t.len() }
+    if end <= start { return .None }
+    let dashes: u64 = 0
+    for i in start..end {
+        if t.byte(i) != '-' { return .None }
+        dashes += 1
+    }
+    if dashes == 0 { return .None }
+    if !left && !right && dashes < 3 { return .None }
+    if left && right { return .Some("center") }
+    if left { return .Some("left") }
+    if right { return .Some("right") }
+    .Some("")
+}
+
+priv fn table_aligns(header: str, delim: str) -> Option<Vec<str>> {
+    if !has_unescaped_pipe(header) { return .None }
+    let hcells = split_cells(header)
+    let dcells = split_cells(delim)
+    if hcells.len() != dcells.len() { return .None }
+    let aligns: Vec<str> = []
+    for c in dcells {
+        let .Some(a) = delimiter_align(c) else { return .None }
+        aligns.push(move a)
+    }
+    .Some(aligns)
+}
+
+priv fn valid_callout_line(line: str) -> bool {
+    if !line.starts_with("[!") { return false }
+    let n = line.len
+    let i: u64 = 2
+    let start = i
+    while i < n {
+        let b = line.byte(i)
+        if is_ascii_letter(b) || is_ascii_digit(b) || b == '-' { i += 1 } else { break }
+    }
+    if i == start { return false }
+    if i >= n || line.byte(i) != ']' { return false }
+    i += 1
+    if i < n && (line.byte(i) == '+' || line.byte(i) == '-') { i += 1 }
+    if i >= n { return true }
+    let b = line.byte(i)
+    b == ' ' || b == '\t'
+}
+
+priv fn line_content_start(src: str, ev_start: u64, ev_end: u64, line_index: u64, norm_line: str) -> u64 {
+    let pos = ev_start
+    for _ in 0..line_index {
+        let nl = src.find_from("\n", pos) ?? src.len()
+        if nl >= src.len() { return ev_start }
+        pos = nl + 1
+    }
+    if pos >= ev_end { return pos }
+    let le = src.find_from("\n", pos) ?? ev_end
+    let limit = if le < ev_end { le } else { ev_end }
+    let off = src[pos..limit].find(norm_line) ?? (limit - pos)
+    pos + off
+}
+
+priv fn blank_prefix(src: str, content_start: u64) -> str {
+    let ls = content_start
+    while ls > 0 && src.byte(ls - 1) != '\n' { ls -= 1 }
+    let raw = src[ls..content_start]
+    let out = ""
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b == '>' || b == ' ' || b == '\t' { out.push_byte(b) } else { out.push_byte(' ') }
+    }
+    let end = out.len()
+    while end > 0 && (out.byte(end - 1) == ' ' || out.byte(end - 1) == '\t') { end -= 1 }
+    if end == 0 { return ">" }
+    out[0..end].clone()
+}
+
+priv fn collect_ref_defs(src: str, events: Vec<Ev>) -> str {
+    let opaque: Vec<Range> = []
+    for ev in events {
+        if ev.kind == 2 || ev.kind == 3 { opaque.push(Range { start: ev.src_start, end: ev.src_end }) }
+    }
+    let out = ""
+    let n = src.len
+    let pos: u64 = 0
+    while pos < n {
+        let nl = src.find_from("\n", pos) ?? n
+        let inside = for r in opaque {
+            if pos >= r.start && pos < r.end { break true }
+        } else { false }
+        if !inside {
+            let line = src[pos..nl]
+            let k: u64 = 0
+            while k < line.len() && line.byte(k) == ' ' && k < 3 { k += 1 }
+            if k < line.len() && line.byte(k) == '[' {
+                let rest = line[k..line.len()]
+                if !rest.starts_with("[^") && rest.contains("]:") {
+                    out.push(rest.trim_end().clone())
+                    out.push("\n")
+                }
+            }
+        }
+        if nl >= n { break }
+        pos = nl + 1
+    }
+    out
+}
+
+priv fn source_line_start(src: str, ev_start: u64, line_index: u64) -> u64 {
+    let pos = ev_start
+    for _ in 0..line_index {
+        let nl = src.find_from("\n", pos) ?? src.len()
+        if nl >= src.len() { return pos }
+        pos = nl + 1
+    }
+    let ls = pos
+    while ls > 0 && src.byte(ls - 1) != '\n' { ls -= 1 }
+    ls
+}
+
+priv fn render_cell(cell: str, mut st: State, ref_defs: str, comments: bool) -> str fails { Problem } {
+    let unescaped = cell.replace("\\|", "|")
+    let cleaned0 = if comments { strip_inline_comments_with(unescaped, st.comment)? } else { unescaped.clone() }
+    let cleaned = tokenize_tags(cleaned0, mut st)
+    let token = "${st.prefix}CELL"
+    let input = ""
+    if ref_defs != "" {
+        input.push(ref_defs)
+        input.push("\n\n")
+    }
+    input.push(token)
+    input.push(cleaned)
+    let opts = md.Options.commonmark()
+    opts.unsafe_html = true
+    let html = md.to_html_with(input, opts)
+    let prefix = "<p>${token}"
+    if !html.starts_with(prefix) || !html.ends_with("</p>\n") { fail error("unsupported table cell content") }
+    let start = prefix.len()
+    let end = html.len() - 5
+    if end < start { fail error("unsupported table cell content") }
+    html[start..end].clone()
+}
+
+priv fn align_attr(align: str) -> str {
+    if align == "left" { return " align=\"left\"" }
+    if align == "right" { return " align=\"right\"" }
+    if align == "center" { return " align=\"center\"" }
+    ""
+}
+
+priv fn render_table(header: Vec<str>, aligns: Vec<str>, body: Vec<Vec<str>>, mut st: State, ref_defs: str, comments: bool) -> str fails { Problem } {
+    let out = "<table>\n<thead>\n<tr>\n"
+    for i in 0..header.len() {
+        let align = aligns.get(i) ?? ""
+        let cell = render_cell(header[i], mut st, ref_defs, comments)?
+        out.push("<th${align_attr(align)}>${cell}</th>\n")
+    }
+    out.push("</tr>\n</thead>\n")
+    if body.len() > 0 {
+        out.push("<tbody>\n")
+        for row in body {
+            out.push("<tr>\n")
+            for i in 0..header.len() {
+                let align = aligns.get(i) ?? ""
+                let cell_src = row.get(i) ?? ""
+                let cell = render_cell(cell_src, mut st, ref_defs, comments)?
+                out.push("<td${align_attr(align)}>${cell}</td>\n")
+            }
+            out.push("</tr>\n")
+        }
+        out.push("</tbody>\n")
+    }
+    out.push("</table>")
+    out
+}
+
+priv fn underline_info(src: str, ev_start: u64, ev_end: u64) -> (u8, str, u64) {
+    let slice = src[ev_start..ev_end]
+    let last_nl = slice.rfind("\n") ?? slice.len()
+    let line_start = if last_nl < slice.len() { last_nl + 1 } else { 0 }
+    let line = slice[line_start..slice.len()]
+    let end = line.len()
+    while end > 0 && (line.byte(end - 1) == ' ' || line.byte(end - 1) == '\t' || line.byte(end - 1) == '\r') { end -= 1 }
+    if end == 0 { return (0, "", ev_end) }
+    let ch = line.byte(end - 1)
+    if ch != '=' && ch != '-' { return (0, "", ev_end) }
+    let start = end - 1
+    while start > 0 && line.byte(start - 1) == ch { start -= 1 }
+    let text = line[start..end].clone()
+    let text_end = if last_nl < slice.len() { ev_start + last_nl } else { ev_end }
+    (ch, text, text_end)
+}
+
+priv fn inside_list(src: str, line_start: u64) -> bool {
+    if line_start == 0 { return false }
+    let pos = line_start - 1
+    while pos > 0 {
+        let ls = source_line_start(src, pos, 0)
+        let le = src.find_from("\n", ls) ?? src.len()
+        let line = src[ls..le]
+        if !line_is_blank(line) {
+            let info = line_info(line)
+            if info.is_list_item { return true }
+            if info.leading > 0 { return true }
+            return false
+        }
+        if ls == 0 { break }
+        pos = ls - 1
+    }
+    false
+}
+
+priv fn prepare_blocks(src: str, callouts: bool, comments: bool, mut st: State) -> str fails { Problem } {
+    let events = collect_events(src)
+    let ref_defs = collect_ref_defs(src, events)
+    let edits: Vec<Edit> = []
+    let i: u64 = 0
+    while i < events.len() {
+        let ev = events[i]
+        if ev.kind == 2 {
+            i += 1
+            continue
+        }
+        if ev.kind == 3 {
+            let token = new_raw(mut st)
+            let raw = ev.norm.clone()
+            let trimmed = if raw.ends_with("\n") { raw[0..raw.len() - 1].clone() } else { raw.clone() }
+            st.raws.insert(token.clone(), trimmed)
+            edits.push(Edit { start: ev.src_start, end: ev.src_end, text: token })
+            i += 1
+            continue
+        }
+        if ev.kind == 0 || ev.kind == 1 {
+            let lines = ev.norm.split("\n")
+            let line0 = lines.get(0) ?? ""
+            let is_callout = false
+            if callouts && ev.fresh && ev.quote_depth > 0 && ev.quote_start < ev.src_start {
+                if !src[ev.quote_start..ev.src_start].contains("\n") && valid_callout_line(line0) {
+                    if at(src, ev.src_start, "[!") {
+                        is_callout = true
+                    }
+                }
+            }
+            let table_start: u64 = 9999
+            let aligns: Vec<str> = []
+            if is_callout {
+                if lines.len() >= 3 {
+                    if table_aligns(lines[1], lines[2]) is .Some(a) {
+                        table_start = 1
+                        aligns = a
+                    }
+                }
+            } else {
+                if lines.len() >= 2 {
+                    if table_aligns(lines[0], lines[1]) is .Some(a) {
+                        table_start = 0
+                        aligns = a
+                    }
+                }
+            }
+            if table_start != 9999 {
+                let header_cells = split_cells(lines[table_start])
+                let body: Vec<Vec<str>> = []
+                let header_line_start = source_line_start(src, ev.src_start, table_start)
+                let header_line_end = src.find_from("\n", header_line_start) ?? src.len()
+                let header_info = line_info(src[header_line_start..header_line_end])
+                let rep_start = ev.src_start
+                if table_start == 0 {
+                    let line_start = source_line_start(src, ev.src_start, 0)
+                    let line_end0 = src.find_from("\n", line_start) ?? src.len()
+                    let src_line0 = src[line_start..line_end0]
+                    let cpl = container_prefix_len(src_line0)
+                    if cpl > 0 {
+                        rep_start = line_start + cpl
+                    } else if inside_list(src, line_start) {
+                        rep_start = ev.src_start
+                    } else {
+                        rep_start = line_start
+                    }
+                } else {
+                    rep_start = line_content_start(src, ev.src_start, ev.src_end, 1, lines[1])
+                }
+                let rep_end = ev.src_end
+                let next_i = i + 1
+                let stopped_at: u64 = lines.len()
+                let li = table_start + 2
+                let header_rel = if header_info.content_start >= header_info.quote_prefix_len { header_info.content_start - header_info.quote_prefix_len } else { 0 }
+                while li < lines.len() {
+                    let ls = source_line_start(src, ev.src_start, li)
+                    if ls >= ev.src_end && ev.src_end > ev.src_start {
+                        stopped_at = li
+                        break
+                    }
+                    let le = src.find_from("\n", ls) ?? src.len()
+                    let src_line = src[ls..le]
+                    let bi = line_info(src_line)
+                    let in_container = true
+                    if header_info.quote_depth > 0 && bi.quote_depth < header_info.quote_depth { in_container = false }
+                    if header_info.is_list_item && bi.is_list_item && bi.marker_indent <= header_info.marker_indent { in_container = false }
+                    let bi_rel = if bi.content_start >= bi.quote_prefix_len { bi.content_start - bi.quote_prefix_len } else { 0 }
+                    if bi_rel < header_rel { in_container = false }
+                    if !in_container {
+                        stopped_at = li
+                        rep_end = if ls > 0 { ls - 1 } else { 0 }
+                        break
+                    }
+                    body.push(split_cells(lines[li]))
+                    li += 1
+                }
+                if ev.kind == 1 {
+                    let (uch, utext, text_end) = underline_info(src, ev.src_start, ev.src_end)
+                    if uch == '=' {
+                        body.push(split_cells(utext))
+                        rep_end = ev.src_end
+                        let prev_end = ev.src_end
+                        let j = i + 1
+                        while j < events.len() {
+                            let ne = events[j]
+                            if ne.kind != 0 || ne.quote_depth != ev.quote_depth { break }
+                            if ne.src_start < prev_end { break }
+                            let gap = src[prev_end..ne.src_start]
+                            let nls: u64 = 0
+                            for g in 0..gap.len() { if gap.byte(g) == '\n' { nls += 1 } }
+                            if nls != 1 { break }
+                            for nl in ne.norm.split("\n") { body.push(split_cells(nl)) }
+                            rep_end = ne.src_end
+                            prev_end = ne.src_end
+                            j += 1
+                        }
+                        next_i = j
+                    } else if uch == '-' {
+                        rep_end = text_end
+                    }
+                }
+                if stopped_at < lines.len() {
+                    let last_li = stopped_at - 1
+                    let ls = source_line_start(src, ev.src_start, last_li)
+                    let le = src.find_from("\n", ls) ?? src.len()
+                    rep_end = le
+                } else if ev.kind == 0 {
+                    let le = src.find_from("\n", ev.src_end) ?? src.len()
+                    let only_ws = for k in ev.src_end..le {
+                        let b = src.byte(k)
+                        if b != ' ' && b != '\t' && b != '\r' { break false }
+                    } else { true }
+                    if only_ws { rep_end = le }
+                }
+                let table_html = render_table(header_cells, aligns, body, mut st, ref_defs, comments)?
+                let token = new_table(mut st)
+                st.tables.insert(token.clone(), table_html)
+                edits.push(Edit { start: rep_start, end: rep_end, text: token })
+                if is_callout {
+                    let l0_end = src.find_from("\n", ev.src_start) ?? src.len()
+                    let l0_cs = line_content_start(src, ev.src_start, ev.src_end, 0, lines[0])
+                    if comments {
+                        let l0 = strip_inline_comments_with(lines[0], st.comment)?
+                        let l0t = tokenize_tags(l0, mut st)
+                        let out0 = if l0t.len() >= 2 && l0t.starts_with("[!") { "${st.callout}${l0t[2..l0t.len()]}" } else { l0t.clone() }
+                        if l0_cs <= l0_end { edits.push(Edit { start: l0_cs, end: l0_end, text: out0 }) }
+                    } else {
+                        edits.push(Edit { start: ev.src_start, end: ev.src_start + 2, text: st.callout.clone() })
+                    }
+                    let bp = blank_prefix(src, ev.src_start)
+                    if l0_end < src.len() {
+                        edits.push(Edit { start: l0_end + 1, end: l0_end + 1, text: "${bp}\n" })
+                    } else {
+                        edits.push(Edit { start: src.len(), end: src.len(), text: "\n${bp}\n" })
+                    }
+                }
+                if comments && stopped_at < lines.len() {
+                    for li2 in stopped_at..lines.len() {
+                        let ls = source_line_start(src, ev.src_start, li2)
+                        let le = src.find_from("\n", ls) ?? src.len()
+                        let norm_line = lines[li2]
+                        let stripped = strip_inline_comments_with(norm_line, st.comment)?
+                        let tline = tokenize_tags(stripped, mut st)
+                        let cs = line_content_start(src, ev.src_start, ev.src_end, li2, norm_line)
+                        if cs <= le {
+                            edits.push(Edit { start: cs, end: le, text: tline })
+                        }
+                    }
+                }
+                i = next_i
+                continue
+            }
+            if comments {
+                let stripped = strip_inline_comments(ev.norm, mut st)?
+                let slines = stripped.split("\n")
+                for k in 0..lines.len() {
+                    let ls = source_line_start(src, ev.src_start, k)
+                    if k > 0 && ls >= ev.src_end { break }
+                    let le = src.find_from("\n", ls) ?? src.len()
+                    let norm_line = lines[k]
+                    let cs = line_content_start(src, ev.src_start, ev.src_end, k, norm_line)
+                    if cs > le { continue }
+                    let sline = slines.get(k) ?? ""
+                    let tline = tokenize_tags(sline, mut st)
+                    let out_line = if is_callout && k == 0 && tline.len() >= 2 && tline.starts_with("[!") {
+                        "${st.callout}${tline[2..tline.len()]}"
+                    } else { tline.clone() }
+                    edits.push(Edit { start: cs, end: le, text: out_line })
+                }
+            } else if is_callout {
+                edits.push(Edit { start: ev.src_start, end: ev.src_start + 2, text: st.callout.clone() })
+            }
+            if is_callout {
+                let line_end = src.find_from("\n", ev.src_start) ?? src.len()
+                let bp = blank_prefix(src, ev.src_start)
+                if line_end < src.len() {
+                    edits.push(Edit { start: line_end + 1, end: line_end + 1, text: "${bp}\n" })
+                } else {
+                    edits.push(Edit { start: src.len(), end: src.len(), text: "\n${bp}\n" })
+                }
+            }
+            i += 1
+            continue
+        }
+        i += 1
+    }
+    apply_edits(src, mut edits)?
+}
+
+priv fn replace_tables(html: str, st: State) -> str {
+    let out = html.clone()
+    for key in st.tables.keys_view() {
+        let value = st.tables.get(key) ?? ""
+        out = out.replace(key, value)
+    }
+    out
+}
+
+priv fn callout_or_quote(inner: str, token: str) -> str {
+    let marker = "<p>${token}"
+    let lead: u64 = 0
+    while lead < inner.len() && (inner.byte(lead) == '\n' || inner.byte(lead) == ' ') { lead += 1 }
+    if !inner[lead..inner.len()].starts_with(marker) {
+        return "<blockquote>${inner.replace(token, "[!")}</blockquote>"
+    }
+    let pos = lead + marker.len()
+    let bracket = inner.find_from("]", pos) ?? inner.len()
+    if bracket >= inner.len() {
+        return "<blockquote>${inner.replace(token, "[!")}</blockquote>"
+    }
+    let kind = inner[pos..bracket].clone()
+    if kind.len() == 0 {
+        return "<blockquote>${inner.replace(token, "[!")}</blockquote>"
+    }
+    for k in 0..kind.len() {
+        let b = kind.byte(k)
+        if !(is_ascii_letter(b) || is_ascii_digit(b) || b == '-') {
+            return "<blockquote>${inner.replace(token, "[!")}</blockquote>"
+        }
+    }
+    let after = bracket + 1
+    let fold = ""
+    if after < inner.len() && (inner.byte(after) == '+' || inner.byte(after) == '-') {
+        fold = if inner.byte(after) == '+' { " callout-fold-open" } else { " callout-fold-closed" }
+        after += 1
+    }
+    let p_end = inner.find_from("</p>", after) ?? inner.len()
+    if p_end >= inner.len() {
+        return "<blockquote>${inner.replace(token, "[!")}</blockquote>"
+    }
+    let title = inner[after..p_end].trim()
+    let body_start = p_end + 4
+    if body_start < inner.len() && inner.byte(body_start) == '\n' { body_start += 1 }
+    let body = inner[body_start..inner.len()]
+    let out = "<div class=\"callout callout-${lower_ascii(kind)}${fold}\">\n"
+    if title.len() > 0 { out.push("<div class=\"callout-title\">${title}</div>\n") }
+    out.push(body)
+    out.push("</div>")
+    out
+}
+
+priv fn convert_callouts_inner(html: str, token: str) -> str fails { Problem } {
+    let start = html.find("<blockquote>") ?? html.len()
+    if start >= html.len() { return html.clone() }
+    let depth: u64 = 1
+    let scan = start + 12
+    let close = html.len()
+    while scan < html.len() {
+        let open = html.find_from("<blockquote>", scan) ?? html.len()
+        let shut = html.find_from("</blockquote>", scan) ?? html.len()
+        if open >= html.len() && shut >= html.len() { break }
+        if open < shut {
+            depth += 1
+            scan = open + 12
+        } else {
+            depth -= 1
+            if depth == 0 {
+                close = shut
+                break
+            }
+            scan = shut + 13
+        }
+    }
+    if close >= html.len() { fail error("unterminated blockquote") }
+    let inner = html[start + 12..close].clone()
+    let inner2 = convert_callouts_inner(inner, token)?
+    let converted = callout_or_quote(inner2, token)
+    let rest = convert_callouts_inner(html[close + 13..html.len()].clone(), token)?
+    "${html[0..start]}${converted}${rest}"
+}
+
+priv fn convert_callouts(html: str, st: State) -> str fails { Problem } {
+    convert_callouts_inner(html, st.callout)?
+}
+
 priv fn destination(url: str) -> str {
     let end = std.num.min(url.find("?") ?? url.len(), url.find("#") ?? url.len())
     let path = url[0..end].clone()
@@ -14,192 +1633,314 @@ priv fn destination(url: str) -> str {
 
 priv fn links(html: str) -> str {
     let out = ""
+    let n = html.len
     let pos: u64 = 0
-    let marker = "<a href=\""
-    while pos < html.len() {
-        let open = html.find_from(marker, pos) ?? html.len()
-        if open == html.len() { out.push(html[pos..open]); break }
-        let start = open + marker.len()
-        let end = html.find_from("\"", start) ?? html.len()
-        out.push(html[pos..start])
-        out.push(destination(html[start..end].clone()))
-        pos = end
-    }
-    out
-}
-
-// Scan private ranges before Markdown can turn their contents into markup.
-// A code span must have an equal-length closer. Unmatched ticks are text.
-priv fn tick_end(text: str, start: u64) -> u64 {
-    let end = start
-    while end < text.len() && text.byte(end) == '`' { end += 1 }
-    end
-}
-
-priv fn after_code(text: str, start: u64) -> u64 {
-    let first = tick_end(text, start)
-    let pos = first
-    let limit = if first - start >= 3 { text.len() } else { text.find_from("\n", first) ?? text.len() }
-    while pos < limit {
-        let open = text.find_from("`", pos) ?? limit
-        if open >= limit { break }
-        pos = tick_end(text, open)
-        if pos - open == first - start { return pos }
-    }
-    first
-}
-
-priv fn redact(text: str, markdown_code: bool) -> str fails { Problem } {
-    if !text.contains("%%") { return text.clone() }
-    let pos: u64 = 0
-    let out = ""
-    while pos < text.len() {
-        let start = text.find_from("%%", pos) ?? text.len()
-        if markdown_code {
-            let tick = text.find_from("`", pos) ?? text.len()
-            if tick < start {
-                let end = if tick > 0 && text.byte(tick - 1) == '\\' { tick + 1 } else { after_code(text, tick) }
-                out.push(text[pos..end])
-                pos = end
+    while pos < n {
+        let lt = html.find_from("<", pos) ?? n
+        out.push(html[pos..lt])
+        if lt >= n { break }
+        if html[lt..n].starts_with("<div class=\"callout-title\">") {
+            let close = html.find_from("</div>", lt) ?? n
+            if close < n {
+                out.push(html[lt..close + 6])
+                pos = close + 6
                 continue
             }
         }
-        out.push(text[pos..start])
-        if start == text.len() { break }
-        let end = text.find_from("%%", start + 2) ?? text.len()
-        if end == text.len() { fail error("unclosed %% private comment, refusing to publish") }
-        pos = end + 2
+        let handled = for marker in ["<a href=\"", "<img src=\""] {
+            if html[lt..n].starts_with(marker) {
+                let start = lt + marker.len()
+                let end = html.find_from("\"", start) ?? n
+                out.push(html[lt..start])
+                out.push(destination(html[start..end].clone()))
+                pos = end
+                break true
+            }
+        } else { false }
+        if handled { continue }
+        out.push("<")
+        pos = lt + 1
     }
     out
 }
 
-priv fn highlight(text: str) -> str fails { Problem } {
-    let result = ""
-    let pos: u64 = 0
-    while pos < text.len() {
-        let start = text.find_from("==", pos) ?? text.len()
-        result.push(text[pos..start])
-        if start == text.len() { break }
-        let end = text.find_from("==", start + 2) ?? text.len()
-        if end == text.len() { fail error("unpaired or cross-tag == highlight is unsupported") }
-        let value = text[start + 2..end].clone()
-        let colors = ["red", "orange", "yellow", "green", "blue", "purple"]
-        let icons = ["🔴", "🟠", "🟡", "🟢", "🔵", "🟣"]
-        let attr = ""
-        let skip: u64 = 0
-        for i in 0..6 {
-            if value.starts_with(icons[i]) {
-                attr = " class=\"highlight-${colors[i]}\""
-                skip = icons[i].len()
+priv fn sentinel_literal(value: str) -> str {
+    if value.starts_with("O:") {
+        let color = value[2..value.len()]
+        if color == "" { return "==" }
+        return "==${emoji_for(color)}"
+    }
+    "=="
+}
+
+priv fn sentinel_token_end(s: str, pos: u64, prefix: str) -> u64 {
+    let n = s.len
+    if pos >= n || s.byte(pos) != '^' { return pos }
+    let p = pos + 1
+    if !at(s, p, prefix) { return pos }
+    let h = p + prefix.len()
+    if h >= n || s.byte(h) != 'H' { return pos }
+    let j = h + 1
+    while j < n && is_ascii_digit(s.byte(j)) { j += 1 }
+    if j >= n || (s.byte(j) != 'O' && s.byte(j) != 'C') { return pos }
+    if j + 1 >= n || s.byte(j + 1) != '^' { return pos }
+    j + 2
+}
+
+priv fn replace_sentinels_text(seg: str, in_code: bool, st: State, mut out: str) {
+    let prefix = st.prefix
+    let needle = "^${prefix}H"
+    let n = seg.len
+    let i: u64 = 0
+    while i < n {
+        let hit = seg.find_from(needle, i) ?? n
+        out.push(seg[i..hit])
+        if hit >= n { break }
+        let end = sentinel_token_end(seg, hit, prefix)
+        if end > hit {
+            let tok = seg[hit..end]
+            if st.sentinels.lookup(tok) is .Some(value) {
+                if value == "C" {
+                    out.push("</mark>")
+                } else {
+                    let color = value[2..value.len()]
+                    if color == "" { out.push("<mark>") } else { out.push("<mark class=\"highlight-${color}\">") }
+                }
+                i = end
+                continue
             }
         }
-        result.push("<mark$attr>${value[skip..value.len()]}</mark>")
-        pos = end + 2
+        out.push("^")
+        i = hit + 1
     }
-    result
 }
 
-priv fn marks(html: str) -> str fails { Problem } {
-    let result = ""
-    let pos: u64 = 0
-    let code = false
-    while pos < html.len() {
-        let start = html.find_from("<", pos) ?? html.len()
-        let text = html[pos..start].clone()
-        if code || !text.contains("==") { result.push(text) } else { result.push(highlight(text)?) }
-        if start == html.len() { break }
-        let end = html.find_from(">", start) ?? html.len()
-        if end == html.len() { fail error("unterminated HTML tag near highlight") }
-        let tag = html[start..end + 1]
-        if tag == "<code>" || tag.starts_with("<code ") { code = true }
-        if tag == "</code>" { code = false }
-        result.push(tag)
-        pos = end + 1
+priv fn replace_sentinels_tag(tag: str, st: State) -> str {
+    let n = tag.len
+    let prefix = st.prefix
+    let needle = "^${prefix}H"
+    let alt = tag.find("alt=\"") ?? n
+    let alt_start = if alt < n { alt + 5 } else { n }
+    let alt_end = if alt < n { tag.find_from("\"", alt_start) ?? n } else { n }
+    let out = ""
+    let i: u64 = 0
+    while i < n {
+        let hit = tag.find_from(needle, i) ?? n
+        out.push(tag[i..hit])
+        if hit >= n { break }
+        let end = sentinel_token_end(tag, hit, prefix)
+        if end > hit {
+            let tok = tag[hit..end]
+            if st.sentinels.lookup(tok) is .Some(value) {
+                if hit >= alt_start && hit < alt_end {
+                    i = end
+                    continue
+                }
+                out.push(sentinel_literal(value))
+                i = end
+                continue
+            }
+        }
+        out.push("^")
+        i = hit + 1
     }
-    result
+    out
 }
 
-priv fn callouts(html: str) -> str fails { Problem } {
-    let result = ""
+priv fn replace_sentinels(html: str, st: State) -> str {
+    let out = ""
+    let n = html.len
     let pos: u64 = 0
-    let marker = "<blockquote>\n<p>[!"
-    while pos < html.len() {
-        let start = html.find_from(marker, pos) ?? html.len()
-        result.push(html[pos..start])
-        if start == html.len() { break }
-        let close = html.find_from("</blockquote>", start) ?? html.len()
-        let first = start + marker.len()
-        let bracket = html.find_from("]", first) ?? html.len()
-        let end = html.find_from("\n", first) ?? html.len()
-        if close == html.len() || bracket >= end || end >= close || html[first..close].contains("<blockquote>") {
-            fail error("malformed or nested callout is unsupported")
+    let code_depth: u64 = 0
+    while pos < n {
+        let lt = html.find_from("<", pos) ?? n
+        replace_sentinels_text(html[pos..lt], code_depth > 0, st, mut out)
+        if lt >= n { break }
+        let gt = html.find_from(">", lt) ?? n
+        if gt >= n {
+            out.push(html[lt..n])
+            break
         }
-        let kind = html[first..bracket].clone()
-        if kind == "" { fail error("empty callout type") }
-        for i in 0..kind.len() {
-            let c = kind.byte(i)
-            if !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && c != '-' { fail error("invalid callout type") }
+        let tag = html[lt..gt + 1]
+        if tag == "<code>" || tag.starts_with("<code ") || tag == "<pre>" || tag.starts_with("<pre ") {
+            code_depth += 1
+        } else if tag == "</code>" || tag == "</pre>" {
+            if code_depth > 0 { code_depth -= 1 }
         }
-        let from = bracket + 1
-        let fold = ""
-        if html.byte(from) == '+' { fold = " callout-fold-open"; from += 1 }
-        else if html.byte(from) == '-' { fold = " callout-fold-closed"; from += 1 }
-        let single = html[from..end].ends_with("</p>")
-        let stop = if single { end - 4 } else { end }
-        let title = html[from..stop].trim()
-        result.push("<div class=\"callout callout-$kind$fold\">\n")
-        if title != "" { result.push("<div class=\"callout-title\">$title</div>\n") }
-        if !single { result.push("<p>") }
-        result.push(html[end + 1..close])
-        result.push("</div>")
-        pos = close + 13
+        out.push(replace_sentinels_tag(tag, st))
+        pos = gt + 1
     }
-    result
+    out
 }
 
-// Recheck literal markers with raw HTML escaped. A backtick run mistaken
-// for code by the early scanner must not exempt ordinary prose.
-priv fn verify_literals(clean: str, options: md.Options) fails { Problem } {
-    let probe = md.to_html_with(clean, options)
-    let code = false
-    let pos: u64 = 0
-    let seen: u64 = 0
-    while pos < probe.len() {
-        let start = probe.find_from("<", pos) ?? probe.len()
-        let text = probe[pos..start].clone()
-        if text.contains("%%") {
-            if !code { fail error("ambiguous %% outside code, refusing to publish") }
-            seen += text.split("%%").len() - 1
+priv fn tokenize_tags(text: str, mut st: State) -> str {
+    let out = ""
+    let n = text.len
+    let i: u64 = 0
+    while i < n {
+        let b = text.byte(i)
+        if b == '\\' && i + 1 < n && is_ascii_punct(text.byte(i + 1)) {
+            out.push(text[i..i + 2])
+            i += 2
+            continue
         }
-        if start == probe.len() { break }
-        let end = probe.find_from(">", start) ?? probe.len()
-        if end == probe.len() { fail error("ambiguous HTML around private comment") }
-        let tag = probe[start..end + 1]
-        if tag == "<code>" || tag.starts_with("<code ") { code = true }
-        if tag == "</code>" { code = false }
-        pos = end + 1
+        if b == '`' {
+            if code_span_end(text, i) is .Some(end) {
+                out.push(text[i..end])
+                i = end
+                continue
+            }
+            let j = i
+            while j < n && text.byte(j) == '`' { j += 1 }
+            out.push(text[i..j])
+            i = j
+            continue
+        }
+        if b == '<' {
+            if autolink_end(text, i) is .Some(end) {
+                out.push(text[i..end])
+                i = end
+                continue
+            }
+            if raw_html_end(text, i) is .Some(end) {
+                let original = text[i..end].clone()
+                let token = new_tag(mut st)
+                st.tags.insert(token.clone(), original)
+                out.push(token)
+                i = end
+                continue
+            }
+            out.push("<")
+            i += 1
+            continue
+        }
+        let clen = char_len(b)
+        out.push(text[i..i + clen])
+        i += clen
     }
-    if seen != clean.split("%%").len() - 1 { fail error("ambiguous private comment delimiter, refusing to publish") }
+    out
+}
+
+priv fn restore_raw_tags(html: str, st: State) -> str {
+    let out = html.clone()
+    for key in st.tags.keys_view() {
+        let original = st.tags.get(key) ?? ""
+        out = out.replace(key, original)
+    }
+    out
+}
+
+priv fn remove_comment_sentinels(html: str, st: State) -> str {
+    let token = st.comment
+    if !html.contains(token) { return html.clone() }
+    let out = ""
+    let n = html.len
+    let pos: u64 = 0
+    while pos < n {
+        let lt = html.find_from("<", pos) ?? n
+        out.push(html[pos..lt].clone().replace(token, ""))
+        if lt >= n { break }
+        let gt = html.find_from(">", lt) ?? n
+        if gt >= n {
+            out.push(html[lt..n])
+            break
+        }
+        let tag = html[lt..gt + 1]
+        let alt = tag.find("alt=\"") ?? tag.len()
+        if alt < tag.len() {
+            let alt_start = alt + 5
+            let alt_end = tag.find_from("\"", alt_start) ?? tag.len()
+            let before = tag[0..alt_start].clone()
+            let mid = tag[alt_start..alt_end].clone().replace(token, "")
+            let after = tag[alt_end..tag.len()].clone()
+            out.push("${before}${mid}${after}")
+        } else {
+            out.push(tag)
+        }
+        pos = gt + 1
+    }
+    out.replace("<p></p>\n", "")
+}
+
+priv fn restore_raw_blocks(html: str, st: State) -> str {
+    let out = html.clone()
+    for key in st.raws.keys_view() {
+        let value = st.raws.get(key) ?? ""
+        out = out.replace(key, value)
+    }
+    out
+}
+
+priv fn has_exact_pair(s: str) -> bool {
+    let n = s.len
+    let i: u64 = 0
+    while i < n {
+        if s.byte(i) == '%' {
+            let run: u64 = 0
+            while i + run < n && s.byte(i + run) == '%' { run += 1 }
+            if run == 2 { return true }
+            i += run
+            continue
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn verify_literals(html: str) -> bool fails { Problem } {
+    let n = html.len
+    let pos: u64 = 0
+    let code_depth: u64 = 0
+    let a_depth: u64 = 0
+    while pos < n {
+        let lt = html.find_from("<", pos) ?? n
+        if code_depth == 0 && a_depth == 0 && has_exact_pair(html[pos..lt]) {
+            fail error("ambiguous %% outside code, refusing to publish")
+        }
+        if lt >= n { break }
+        let gt = html.find_from(">", lt) ?? n
+        if gt >= n { break }
+        let tag = html[lt..gt + 1]
+        if tag == "<code>" || tag.starts_with("<code ") || tag == "<pre>" || tag.starts_with("<pre ") {
+            code_depth += 1
+        } else if tag == "</code>" || tag == "</pre>" {
+            if code_depth > 0 { code_depth -= 1 }
+        } else if tag.starts_with("<a ") {
+            if tag.contains("%%") { a_depth += 1 }
+        } else if tag == "</a>" {
+            if a_depth > 0 { a_depth -= 1 }
+        }
+        pos = gt + 1
+    }
+    true
+}
+
+priv fn verify_placeholders(html: str, st: State) -> bool fails { Problem } {
+    if html.contains(st.callout) { fail error("ambiguous callout marker, refusing to publish") }
+    if html.contains(st.prefix) { fail error("unresolved internal placeholder, refusing to publish") }
+    true
 }
 
 priv fn markdown(source: str, extensions: Vec<str>) -> str fails { Problem } {
-    let clean = if extensions.contains("comments") { redact(source, true)? } else { source.clone() }
+    let comments = extensions.contains("comments")
+    let highlights = extensions.contains("highlights")
+    let callouts = extensions.contains("callouts")
+    let clean = if comments { strip_block_comments(source)? } else { source.clone() }
+    let st = State.new(source)
+    let marked = if highlights { convert_highlights(clean, mut st)? } else { clean.clone() }
+    let prepared = prepare_blocks(marked, callouts, comments, mut st)?
     let opts = md.Options.commonmark()
-    for line in clean.lines() {
-        if line.contains("|") && line.contains("---") && line.replace("|","").replace(":","").replace("-","").trim() == "" {
-            opts = md.Options.gfm()
-            break
-        }
-    }
-    if extensions.contains("comments") && clean.contains("%%") { verify_literals(clean, opts)? }
     opts.unsafe_html = true
-    let html = links(md.to_html_with(clean, opts))
-    if html.contains("type=\"checkbox\"") {
-        if clean.contains("<input") || clean.contains("[X]") { fail error("ambiguous raw or uppercase checkbox in a GFM table document") }
-        html = html.replace("<input checked=\"\" disabled=\"\" type=\"checkbox\"> ", "[x] ")
-        html = html.replace("<input disabled=\"\" type=\"checkbox\"> ", "[ ] ")
-    }
-    if extensions.contains("callouts") { html = callouts(html)? }
-    if extensions.contains("highlights") && html.contains("==") { html = marks(html)? }
+    let html = md.to_html_with(prepared, opts)
+    html = replace_tables(html, st)
+    if callouts { html = convert_callouts(html, st)? }
+    html = links(html)
+    if highlights { html = replace_sentinels(html, st) }
+    if comments { html = remove_comment_sentinels(html, st) }
+    let has_entity_pct = source.contains("&#37;") || source.contains("&#x25;") || source.contains("&#X25;")
+    if comments && !has_entity_pct { let _ = verify_literals(html)? }
+    html = restore_raw_tags(html, st)
+    html = restore_raw_blocks(html, st)
+    let _ = verify_placeholders(html, st)?
     html
 }

@@ -10,9 +10,20 @@ test "links preserve query and fragments and skip remote URLs and code" {
 
 test "private ranges are stripped before rendering or fail closed" {
     let ext: Vec<str> = ["comments"]
-    assert markdown("a %%secret\n\n# hidden%% b", ext)? == "<p>a  b</p>\n"
+    assert (try markdown("a %%secret\n\n# hidden%% b", ext)).is_err()
     assert (try markdown("%%hidden", ext)).is_err()
     assert markdown("%%plain%%", [])?.contains("%%plain%%")
+    assert markdown("%%secret%%\npublic", ext)? == "<p>\npublic</p>\n"
+    assert markdown("%%\nsecret\n%%\npublic", ext)? == "<p>public</p>\n"
+    assert markdown("a %%secret%% b", ext)? == "<p>a  b</p>\n"
+    assert markdown("`%%keep%%` %%drop%%", ext)? == "<p><code>%%keep%%</code> </p>\n"
+    assert markdown("> %%secret%%\n> public", ext)? == "<blockquote>\n<p>\npublic</p>\n</blockquote>\n"
+    assert markdown("- %%secret%%\n- next", ext)? == "<ul>\n<li></li>\n<li>next</li>\n</ul>\n"
+    assert markdown("| A | B |\n| --- | --- |\n| %%secret%% | 2 |", ext)? == "<table>\n<thead>\n<tr>\n<th>A</th>\n<th>B</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td></td>\n<td>2</td>\n</tr>\n</tbody>\n</table>\n"
+    assert markdown("a <span title=\"%%secret%%\">x</span> b", ext)? == "<p>a <span title=\"%%secret%%\">x</span> b</p>\n"
+    assert markdown("<div>%%secret%%</div>", ext)? == "<div>%%secret%%</div>\n"
+    assert markdown("[x](%%secret%%)", ext)? == "<p><a href=\"%%secret%%\">x</a></p>\n"
+    assert markdown("a &#37;&#37;x&#37;&#37; b", ext)? == "<p>a %%x%% b</p>\n"
 }
 
 test "foldable callout and code boundaries match Oliver" {
@@ -21,9 +32,71 @@ test "foldable callout and code boundaries match Oliver" {
     assert got == "<div class=\"callout callout-note callout-fold-open\">\n<div class=\"callout-title\">Test</div>\n<p><mark>hello</mark> <code>==literal==</code></p>\n</div>\n"
 }
 
+test "nested callouts and literal footnotes match Oliver" {
+    let ext: Vec<str> = ["callouts", "highlights", "comments"]
+    let nested = markdown("> [!note] Outer\n> > [!tip]- Inner\n> > body", ext)?
+    assert nested == "<div class=\"callout callout-note\">\n<div class=\"callout-title\">Outer</div>\n<div class=\"callout callout-tip callout-fold-closed\">\n<div class=\"callout-title\">Inner</div>\n<p>body</p>\n</div>\n</div>\n"
+    let foot = markdown("text[^1] more\n\n[^1]: note text", ext)?
+    assert foot == "<p>text[^1] more</p>\n<p>[^1]: note text</p>\n"
+    let plain = markdown("> ordinary quote", ext)?
+    assert plain == "<blockquote>\n<p>ordinary quote</p>\n</blockquote>\n"
+    let bad = markdown("> [!no te] T\n> b", ext)?
+    assert bad == "<blockquote>\n<p>[!no te] T\nb</p>\n</blockquote>\n"
+}
+
 test "tables retain literal task items" {
     let html = markdown("| A | B |\n| --- | --- |\n| 1 | 2 |\n\n- [x] keep\n- [ ] next", [])?
     assert html.contains("<table>") && html.contains("[x] keep") && html.contains("[ ] next")
+}
+
+test "tables align, escape pipes and keep container boundaries" {
+    let ext: Vec<str> = ["comments", "highlights", "callouts"]
+    let aligned = markdown("| A | B | C |\n| :--- | :---: | ---: |\n| 1 | 2 | 3 |", ext)?
+    assert aligned.contains("<th align=\"left\">A</th>") && aligned.contains("<th align=\"center\">B</th>") && aligned.contains("<th align=\"right\">C</th>")
+    let escaped = markdown("| A | B |\n| --- | --- |\n| a \\| b | c |", ext)?
+    assert escaped.contains("<td>a | b</td>")
+    let ragged = markdown("| A | B |\n| --- | --- |\n| 1 |", ext)?
+    assert ragged.contains("<td>1</td>\n<td></td>")
+    let lazy = markdown("> | A | B |\n> | --- | --- |\n| 1 | 2 |", ext)?
+    assert lazy == "<blockquote>\n<table>\n<thead>\n<tr>\n<th>A</th>\n<th>B</th>\n</tr>\n</thead>\n</table>\n</blockquote>\n<p>| 1 | 2 |</p>\n"
+    let setext = markdown("| A | B |\n| --- | --- |\n| 1 | 2 |\n===", ext)?
+    assert setext.contains("<td>===</td>")
+    let dash = markdown("| A | B |\n| --- | --- |\n| 1 | 2 |\n---", ext)?
+    assert dash.ends_with("</table>\n<hr />\n")
+}
+
+test "highlight boundaries match Oliver" {
+    let ext: Vec<str> = ["highlights"]
+    assert markdown("==hi==", ext)? == "<p><mark>hi</mark></p>\n"
+    assert markdown("== a==", ext)? == "<p>== a==</p>\n"
+    assert markdown("==a ==", ext)? == "<p>==a ==</p>\n"
+    assert markdown("==a == b==", ext)? == "<p><mark>a == b</mark></p>\n"
+    assert markdown("==a==b==", ext)? == "<p><mark>a</mark>b==</p>\n"
+    assert markdown("==a====b==", ext)? == "<p><mark>a====b</mark></p>\n"
+    assert markdown("==🔴red==", ext)? == "<p><mark class=\"highlight-red\">red</mark></p>\n"
+    assert markdown("==_a_==", ext)? == "<p><mark><em>a</em></mark></p>\n"
+    assert markdown("==a *b* c==", ext)? == "<p><mark>a <em>b</em> c</mark></p>\n"
+    assert markdown("==a `b` c==", ext)? == "<p><mark>a <code>b</code> c</mark></p>\n"
+    assert markdown("==a [b](x.md) c==", ext)? == "<p><mark>a <a href=\"x.html\">b</a> c</mark></p>\n"
+    assert markdown("`==x==`", ext)? == "<p><code>==x==</code></p>\n"
+    assert markdown("```\n==x==\n```", ext)? == "<pre><code>==x==\n</code></pre>\n"
+    assert markdown("<div>\n==x==\n</div>", ext)? == "<div>\n==x==\n</div>\n"
+    assert markdown("a <span>==x==</span> b", ext)? == "<p>a <span><mark>x</mark></span> b</p>\n"
+    assert markdown("a <code>==x==</code> b", ext)? == "<p>a <code><mark>x</mark></code> b</p>\n"
+    assert markdown("![==x==](y.png)", ext)? == "<p><img src=\"y.png\" alt=\"x\" /></p>\n"
+    assert markdown("==[x](y.md)==", ext)? == "<p><mark><a href=\"y.html\">x</a></mark></p>\n"
+    assert markdown("==a  \nb==", ext)? == "<p><mark>a<br />\nb</mark></p>\n"
+}
+
+test "raw HTML passes through and raw links are not rewritten" {
+    let ext: Vec<str> = ["comments", "highlights", "callouts"]
+    assert markdown("<div>\nhello\n</div>", ext)? == "<div>\nhello\n</div>\n"
+    assert markdown("a <b>bold</b> c", ext)? == "<p>a <b>bold</b> c</p>\n"
+    assert markdown("<script>alert(1)</script>", ext)? == "<script>alert(1)</script>\n"
+    assert markdown("<!-- comment -->", ext)? == "<!-- comment -->\n"
+    assert markdown("<a href=\"y.md\">x</a>", ext)? == "<p><a href=\"y.md\">x</a></p>\n"
+    assert markdown("a <a href=\"y.md\">x</a> b", ext)? == "<p>a <a href=\"y.md\">x</a> b</p>\n"
+    assert markdown("==<a href=\"y.md\">x</a>==", ext)? == "<p><mark><a href=\"y.md\">x</a></mark></p>\n"
 }
 
 test "literal delimiter examples cannot consume adjacent paragraphs" {
@@ -37,4 +110,10 @@ test "inline and fenced code are literal but comments outside are private" {
     assert !html.contains("secret") && !html.contains("hidden")
     assert redact("%%private `code`%%", true)? == ""
     assert redact("`%%metadata%%`", false)? == "``"
+}
+
+test "tilde fences keep comments, highlights and callouts literal" {
+    let ext: Vec<str> = ["comments", "highlights", "callouts"]
+    let got = markdown("~~~md\n%%canary%%\n==x==\n> [!note] T\n~~~\n%%secret%%", ext)?
+    assert got == "<pre><code class=\"language-md\">%%canary%%\n==x==\n&gt; [!note] T\n</code></pre>\n"
 }

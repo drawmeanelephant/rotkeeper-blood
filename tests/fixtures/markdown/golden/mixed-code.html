@@ -1,0 +1,18 @@
+<h1>Mixed inline and fenced code</h1>
+<p>Inline <code>%%keep%%</code> and <code>==keep==</code> stay literal, while  and <mark>mark</mark> do not.</p>
+<pre><code class="language-md">%%fence%%
+==fence==
+&gt; [!note] not a callout
+</code></pre>
+<pre><code class="language-md">%%tilde%%
+==tilde==
+&gt; [!note] not a callout
+</code></pre>
+<pre><code>```
+%%nested%%
+```
+</code></pre>
+<pre><code>%%indented%%
+==indented==
+</code></pre>
+<p>After fences:  and <mark>mark2</mark>.</p>

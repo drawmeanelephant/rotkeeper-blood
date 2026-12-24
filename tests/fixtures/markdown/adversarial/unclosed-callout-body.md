@@ -1,0 +1,2 @@
+> [!note] T
+> %%CANARY_UNCLOSED_BODY

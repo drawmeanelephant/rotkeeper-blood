@@ -1,0 +1,3 @@
+- %%
+  CANARY_UNCLOSED_LIST
+- next

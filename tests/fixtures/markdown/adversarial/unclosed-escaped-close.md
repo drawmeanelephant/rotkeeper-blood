@@ -1,0 +1,1 @@
+a %%CANARY_ESCAPED_CLOSE\%% b
