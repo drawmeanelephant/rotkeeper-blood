@@ -1,0 +1,2 @@
+ERROR: Native preflight failed: invalid markdown_extensions in config: unknown markdown_extensions name(s): bogus obsidian (preset rejected: list individual extension names) unsupported markdown_extensions name(s): math (native renderer supports comments, highlights, callouts)
+Native preflight: FAIL.

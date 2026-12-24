@@ -1,0 +1,40 @@
+=== Environment ===
+Version  : 0.10.0
+Source   : <ROOT>/bones/config/version
+CWD      : <ROOT>
+Branch   : [unsupported: shell-only Git probe]
+Commit   : [unsupported: shell-only Git probe]
+
+=== Script Health ===
+[UNSUPPORTED] shell script audit is out of scope for the native binary
+
+=== RAG Exports (book-reports) ===
+[UNSUPPORTED] book-report scanning is a shell-only probe and out of scope for the native binary
+
+=== Releases ===
+[UNSUPPORTED] release archive scanning is a shell-only probe and out of scope for the native binary
+
+=== Recent Tombs ===
+[UNSUPPORTED] archive scanning is a shell-only probe and out of scope for the native binary
+
+=== Content Pulse ===
+[EMPTY] no content files found in home/content/
+Total .md files : 0
+Total .textile files : 0
+Total .cook files : 0
+Stubs           : 0
+Drafts          : 0
+Docs stubs      : 0
+
+=== Render Freshness ===
+✓ [OK] output is current (1 HTML)
+
+=== Config Summary ===
+Project          : Probe
+Author           : Probe
+Version          : [not set]
+Default Template : test.html
+Input Format     : markdown
+License          : [not set]
+# Config is minimal — additional fields will appear here as rotkeeper.yaml expands.
+

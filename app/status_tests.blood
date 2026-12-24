@@ -1,0 +1,25 @@
+namespace rk
+
+test "freshness states and messages match the reference" {
+    let content = ContentScan { pulse: Pulse {}, newest_src: 100 }
+    let empty = freshness(content, OutputScan { count: 0, newest_html: 0 })
+    assert empty.status == "empty"
+    assert empty.message == "[EMPTY] no rendered output found — run bash rotkeeper.sh render"
+    assert empty.short == "no rendered output — run bash rotkeeper.sh render"
+    let stale = freshness(content, OutputScan { count: 2, newest_html: 99 })
+    assert stale.status == "stale"
+    assert stale.message == "✗ [STALE] content has changed since last render (2 HTML)"
+    assert stale.short == "content has changed since last render (2 HTML)"
+    let current = freshness(content, OutputScan { count: 2, newest_html: 100 })
+    assert current.status == "ok"
+    assert current.message == "✓ [OK] output is current (2 HTML)"
+    assert current.short == "output is current (2 HTML)"
+}
+
+test "status line prefix detection matches grep line anchors" {
+    assert has_line_prefix("status: stub\n", "status: stub")
+    assert has_line_prefix("title: x\nstatus: stub\n", "status: stub")
+    assert has_line_prefix("title: x\r\nstatus: stub\r\n", "status: stub")
+    assert !has_line_prefix("title: status: stub\n", "status: stub")
+    assert !has_line_prefix("xstatus: stub\n", "status: stub")
+}

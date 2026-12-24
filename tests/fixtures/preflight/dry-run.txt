@@ -1,0 +1,2 @@
+[DRY-RUN] Preflight would report native renderer availability and compatibility.
+Native preflight: DRY-RUN (checks skipped).

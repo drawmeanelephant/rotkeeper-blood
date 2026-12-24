@@ -1,0 +1,26 @@
+rotkeeper-blood status — Display environment health status reports
+
+Usage:
+  rotkeeper-blood status [options]
+
+Description:
+  Reports environment health: version, layout alignment, rendered page
+  counts, freshness, and configuration. Git, script, binder and archive
+  sections are explicitly unsupported.
+
+Options:
+  --json         Emit a machine-readable JSON report
+  --short        One-line summary (version | pages | freshness | branch)
+  --dry-run      No-op flag accepted for contract consistency
+  --verbose      Detailed output
+  --help, -h     Show help
+  --version, -v  Show version and quit
+
+Examples:
+  rotkeeper-blood status           # Full health report
+  rotkeeper-blood status --short   # One-line summary
+  rotkeeper-blood status --json    # Machine-readable report
+
+Exit codes:
+  0         Success
+  nonzero   Environment error

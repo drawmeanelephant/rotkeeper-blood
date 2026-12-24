@@ -1,0 +1,46 @@
+{
+  "environment": {
+    "canonical_version": "0.10.0",
+    "version_source": "<ROOT>/bones/config/version",
+    "cwd": "<ROOT>",
+    "branch": null,
+    "commit": null,
+    "git_probe": {
+      "status": "unsupported",
+      "reason": "Git branch/commit probing is shell-only and out of scope for the native binary"
+    }
+  },
+  "script_health": {
+    "status": "unsupported",
+    "reason": "shell script audit is out of scope for the native binary"
+  },
+  "rag_exports": {
+    "status": "unsupported",
+    "reason": "book-report scanning is a shell-only probe and out of scope for the native binary"
+  },
+  "releases": {
+    "status": "unsupported",
+    "reason": "release archive scanning is a shell-only probe and out of scope for the native binary"
+  },
+  "recent_tombs": {
+    "status": "unsupported",
+    "reason": "archive scanning is a shell-only probe and out of scope for the native binary"
+  },
+  "content_pulse": {
+    "status": "ok",
+    "total_md": 3,
+    "total_textile": 1,
+    "total_cook": 1,
+    "stubs": 1,
+    "drafts": 1,
+    "docs_stubs": 2
+  },
+  "render_freshness": {
+    "status": "ok",
+    "message": "✓ [OK] output is current (1 HTML)"
+  },
+  "config_summary": {
+    "status": "skipped",
+    "reason": "bones/config/rotkeeper.yaml does not exist"
+  }
+}

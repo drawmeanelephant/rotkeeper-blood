@@ -1,0 +1,20 @@
+rotkeeper-blood — Rotkeeper CLI v0.10.0
+
+Usage:
+  rotkeeper-blood <command> [options]
+
+Commands:
+  preflight   Report native renderer availability and compatibility
+  status      Display environment health status reports
+  render      Convert Markdown content into HTML with the native renderer
+  assets      Mirror assets and generate a checksum manifest
+
+Examples:
+  rotkeeper-blood preflight
+  rotkeeper-blood status --short
+  rotkeeper-blood render --dry-run
+  rotkeeper-blood assets
+
+Exit codes:
+  0    Success
+  1    Unknown command or ritual failure

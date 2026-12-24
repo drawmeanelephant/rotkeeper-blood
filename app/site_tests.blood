@@ -39,3 +39,72 @@ test "duplicate keys and stale or injected cache entries fail closed" {
 test "native Markdown smoke and literal task boundary" {
     assert md.to_html_with("- [x] test", md.Options.commonmark()).contains("[x] test")
 }
+
+test "layout style normalization matches the reference fallback" {
+    assert normalize_layout("crypt") == "crypt"
+    assert normalize_layout("CRYPT") == "crypt"
+    assert normalize_layout("busy") == "busy"
+    assert normalize_layout("BUSY") == "busy"
+    assert normalize_layout("sterile") == "sterile"
+    assert normalize_layout("bogus") == "crypt"
+    assert normalize_layout("") == "crypt"
+}
+
+test "config summary values follow yq alternative and flow formatting" {
+    let d = parse("project: \"\"\nauthor: false\nversion: 42\nlicense: [a, \"b c\"]\ninput_format: \"\"\ndefault_template: legacy.html\ntheme_registry:\n  default: reg.html\n", "fixture")?
+    let id = mapping(d, "fixture")?
+    let root: Option<yaml.NodeId> = .Some(id)
+    assert yq_alt(d, root, "project", "[not set]") == ""
+    assert yq_alt(d, root, "author", "[not set]") == "[not set]"
+    assert yq_alt(d, root, "version", "[not set]") == "42"
+    assert yq_alt(d, root, "license", "[not set]") == "[a, \"b c\"]"
+    assert yq_alt(d, root, "input_format", "[not set]") == ""
+    assert yq_alt(d, root, "missing", "[not set]") == "[not set]"
+    assert default_template_summary(d, root) == "reg.html"
+    let d2 = parse("default_template: legacy.html\ntheme_registry:\n  default: false\n", "fixture")?
+    let id2 = mapping(d2, "fixture")?
+    assert default_template_summary(d2, .Some(id2)) == "legacy.html"
+    let d3 = parse("theme_registry: foo\n", "fixture")?
+    let id3 = mapping(d3, "fixture")?
+    assert default_template_summary(d3, .Some(id3)) == "[not set]"
+}
+
+test "markdown extension parsing accepts scalar and string sequences" {
+    let d = parse("markdown_extensions: comments\n", "fixture")?
+    let id = mapping(d, "fixture")?
+    let one = parse_extensions(d, .Some(id))
+    assert one.len() == 1 && one.get(0)? == "comments"
+    let d2 = parse("markdown_extensions: [comments, 4, true, null, highlights]\n", "fixture")?
+    let id2 = mapping(d2, "fixture")?
+    let two = parse_extensions(d2, .Some(id2))
+    assert two.len() == 2 && two.get(0)? == "comments" && two.get(1)? == "highlights"
+    let d3 = parse("markdown_extensions: {a: b}\n", "fixture")?
+    let id3 = mapping(d3, "fixture")?
+    assert parse_extensions(d3, .Some(id3)).is_empty()
+    let d4 = parse("markdown_extensions: 7\n", "fixture")?
+    let id4 = mapping(d4, "fixture")?
+    assert parse_extensions(d4, .Some(id4)).is_empty()
+}
+
+test "path cache validation reports reference diagnostics" {
+    let l = layout("crypt")?
+    let full = "paths:\n  ROOT_DIR: \"/site\"\n  BONES_DIR: \"/site/bones\"\n  SCRIPT_DIR: \"/site/bones/scripts\"\n  CONFIG_DIR: \"/site/bones/config\"\n  LOG_DIR: \"/site/bones/logs\"\n  TMP_DIR: \"/site/bones/tmp\"\n  ARCHIVE_DIR: \"/site/bones/archive\"\n  RELEASE_DIR: \"/site/bones/archive/releases\"\n  REPORT_DIR: \"/site/bones/reports\"\n  BOOK_REPORT_DIR: \"/site/bones/book-reports\"\n  META_DIR: \"/site/bones/meta\"\n  TEMPLATE_DIR: \"/site/bones/templates\"\n  ASSETS_DIR: \"/site/home/assets\"\n  CONTENT_DIR: \"/site/home/content\"\n  OUTPUT_DIR: \"/site/output\"\n  DOCS_DIR: \"/site/home/content/docs\"\n  HELP_DIR: \"/site/home/content/help\"\n  WEB_DIR: \"/site/output\"\n"
+    let d = parse(full, "fixture")?
+    let id = mapping(d, "fixture")?
+    validate_cache("/site", l, d, id)?
+    let missing = parse(full.replace("  HELP_DIR: \"/site/home/content/help\"\n", ""), "fixture")?
+    let mid = mapping(missing, "fixture")?
+    assert (try validate_cache("/site", l, missing, mid)).is_err()
+    let relative = parse(full.replace("  CONTENT_DIR: \"/site/home/content\"", "  CONTENT_DIR: \"home/content\""), "fixture")?
+    let rid = mapping(relative, "fixture")?
+    assert (try validate_cache("/site", l, relative, rid)).is_err()
+    let escape = parse(full.replace("  CONTENT_DIR: \"/site/home/content\"", "  CONTENT_DIR: \"/tmp\""), "fixture")?
+    let eid = mapping(escape, "fixture")?
+    assert (try validate_cache("/site", l, escape, eid)).is_err()
+    let layout_bad = parse(full.replace("  CONTENT_DIR: \"/site/home/content\"", "  CONTENT_DIR: \"/site/src/content\""), "fixture")?
+    let lid = mapping(layout_bad, "fixture")?
+    assert (try validate_cache("/site", l, layout_bad, lid)).is_err()
+    let extra = parse("${full}  PATH: \"/bin\"\n", "fixture")?
+    let xid = mapping(extra, "fixture")?
+    assert (try validate_cache("/site", l, extra, xid)).is_err()
+}

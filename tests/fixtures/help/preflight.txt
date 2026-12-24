@@ -1,0 +1,24 @@
+rotkeeper-blood preflight — Report native renderer availability (v0.10.0)
+
+Usage:
+  rotkeeper-blood preflight [options]
+
+Description:
+  Reports whether the native Markdown renderer is ready: validates the site
+  configuration, supported input format, render profile and markdown
+  extensions, and smoke-renders a one-heading document in memory. This is
+  the single renderer health check; render routes through the same check.
+
+Options:
+  --verbose        Show detailed findings
+  --dry-run        Report the check without running the smoke render
+  --help, -h       Show this help message and exit
+  --version, -v    Show script version and quit
+
+Examples:
+  rotkeeper-blood preflight              # Verify rendering is ready
+  rotkeeper-blood preflight --verbose    # Show discovery details
+
+Exit codes:
+  0    Rendering ready
+  1    Renderer missing or unusable (with one actionable setup message)
