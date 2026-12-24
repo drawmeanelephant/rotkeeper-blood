@@ -12,7 +12,7 @@ prepare: vendor/$(BLOOD_REV)
 	@test "$$(blood --version)" = 'blood 0.0.19 (#54f5e63e, store vintage #c0ae8ad1)' || { echo 'Expected Blood 0.0.19 #54f5e63e'; exit 1; }
 vendor/$(BLOOD_REV):
 	mkdir -p vendor
-	git -C "$(BLOOD_SRC)" archive $(BLOOD_REV) pkg/ansi pkg/md pkg/yaml LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt > vendor/packages.tar
+	git -C "$(BLOOD_SRC)" archive $(BLOOD_REV) pkg/ansi pkg/md pkg/yaml pkg/tar pkg/zip LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt > vendor/packages.tar
 	tar xf vendor/packages.tar -C vendor
 	touch $@
 

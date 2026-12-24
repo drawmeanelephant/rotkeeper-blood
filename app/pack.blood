@@ -1,0 +1,410 @@
+namespace rk
+
+priv struct PackFilter {
+    priv content_mode: bool,
+    priv self_mode: bool,
+    priv help_dir: str,
+    priv archive_dir: str,
+}
+
+priv struct PackItem {
+    priv rel: str,
+    priv kind: std.sys.FileKind,
+    priv mode: u32,
+    priv mtime: i64,
+    priv size: u64,
+}
+
+priv fn pack_sha256_hex(bytes: [u8]) -> str {
+    std.enc.hex_32(std.crypto.sha256(bytes))
+}
+
+priv fn pack_now_seconds() -> i64 needs { std.sys.Clock } {
+    std.time.wall_ns() / 1_000_000_000i64
+}
+
+priv fn pack_stamp_base() -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let ns = std.time.wall_ns()
+    let dt = std.time.local(std.time.Timestamp { ns: ns })?
+    let base = std.time.format_civil(dt, "%Y-%m-%d_%H%M%S")
+    let tag = ((ns / 1000i64) % 10000i64).to_u64()
+    let digits = ""
+    if tag < 1000u64 { digits.push("0") }
+    if tag < 100u64 { digits.push("0") }
+    if tag < 10u64 { digits.push("0") }
+    digits.push_u64(tag)
+    "$base-$digits"
+}
+
+priv fn pack_stamp(root: str, archive_dir: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let ns = std.time.wall_ns()
+    let dt = std.time.local(std.time.Timestamp { ns: ns })?
+    let base = std.time.format_civil(dt, "%Y-%m-%d_%H%M%S")
+    let tag = ((ns / 1000i64) % 10000i64).to_u64()
+    let attempt: u64 = 0
+    while attempt < 10000u64 {
+        let digits = ""
+        if tag < 1000u64 { digits.push("0") }
+        if tag < 100u64 { digits.push("0") }
+        if tag < 10u64 { digits.push("0") }
+        digits.push_u64(tag)
+        let stamp = "$base-$digits"
+        let taken = inspect(root, "$archive_dir/tomb-$stamp.tar.gz")? is .Some(_)
+            || inspect(root, "$archive_dir/tomb-export-$stamp.json")? is .Some(_)
+            || inspect(root, "$archive_dir/tomb-content-$stamp.tar.gz")? is .Some(_)
+            || inspect(root, "$archive_dir/tombkit-$stamp.tar.gz")? is .Some(_)
+        if !taken { return stamp }
+        tag = (tag + 1u64) % 10000u64
+        attempt += 1u64
+    }
+    fail error("unable to allocate unique pack timestamp")
+}
+
+priv fn pack_basename(path: str) -> str {
+    std.path.file_name_in(std.path.host_flavor(), path) ?? path
+}
+
+priv fn pack_excluded(rel: str, filter: PackFilter) -> bool {
+    if filter.self_mode && filter.archive_dir != "" {
+        if rel == filter.archive_dir || rel.starts_with("${filter.archive_dir}/") { return true }
+        if rel.ends_with("/${filter.archive_dir}") || rel.contains("/${filter.archive_dir}/") { return true }
+    }
+    if filter.content_mode {
+        if filter.help_dir != "" && (rel == filter.help_dir || rel.starts_with("${filter.help_dir}/")) { return true }
+        if pack_basename(rel).ends_with("_temp.md") { return true }
+    }
+    false
+}
+
+priv fn pack_write_dir(mut w: tar.Writer, path: str, mode: u32, mtime: i64, mut out: Vec<u8>) -> () fails { Problem } {
+    let h = tar.Header.dir(path)
+    h.mode = mode
+    h.mtime = mtime
+    w.write_entry(h, b"", mut out) catch { _ => fail error("tar write failed: $path") }
+}
+
+priv fn pack_write_file(mut w: tar.Writer, path: str, data: [u8], mode: u32, mtime: i64, mut out: Vec<u8>) -> () fails { Problem } {
+    let h = tar.Header.file(path, data.len())
+    h.mode = mode
+    h.mtime = mtime
+    w.write_entry(h, data, mut out) catch { _ => fail error("tar write failed: $path") }
+}
+
+priv fn pack_walk_items(base: str, archive_base: str, filter: PackFilter) -> Vec<PackItem> needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let items: Vec<PackItem> = []
+    let pending: Vec<str> = [""]
+    while !pending.is_empty() {
+        let prefix = pending.pop() ?? ""
+        for f in std.sys.Fs.list("$base/$prefix")? {
+            let name = if prefix == "" { f.name.clone() } else { "$prefix${f.name}" }
+            if !relative(name) { fail error("unsafe filename in $base") }
+            let archive_path = "$archive_base/$name"
+            if pack_excluded(archive_path, filter) { continue }
+            let full = "$base/$name"
+            let child = std.sys.Fs.stat(full)?
+            if child.kind == .Dir {
+                items.push(PackItem { rel: name.clone(), kind: .Dir, mode: child.mode.to_u32() & 0o7777u32, mtime: child.modified.ns / 1_000_000_000i64, size: 0 })
+                pending.push("$name/")
+            } else if child.kind == .File {
+                items.push(PackItem { rel: name.clone(), kind: .File, mode: child.mode.to_u32() & 0o7777u32, mtime: child.modified.ns / 1_000_000_000i64, size: child.len })
+            } else {
+                fail error("refusing link or special file: $full")
+            }
+        }
+    }
+    items.sort_by(|a: PackItem, b: PackItem| -> std.Ordering { std.text.cmp(a.rel, b.rel) })
+    items
+}
+
+priv fn pack_write_walk(mut w: tar.Writer, base: str, archive_base: str, filter: PackFilter, mut out: Vec<u8>, mut count: u64) -> () needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let st = std.sys.Fs.stat(base)?
+    if st.kind != .Dir { fail error("expected directory: $base") }
+    if !pack_excluded(archive_base, filter) {
+        pack_write_dir(mut w, archive_base, st.mode.to_u32() & 0o7777u32, st.modified.ns / 1_000_000_000i64, mut out)?
+        count += 1
+    }
+    for item in pack_walk_items(base, archive_base, filter)? {
+        let archive_path = "$archive_base/${item.rel}"
+        if item.kind == .Dir {
+            pack_write_dir(mut w, archive_path, item.mode, item.mtime, mut out)?
+        } else {
+            let data = std.sys.Fs.read("$base/${item.rel}")?
+            pack_write_file(mut w, archive_path, data, item.mode, item.mtime, mut out)?
+        }
+        count += 1
+    }
+}
+
+priv fn pack_write_single_file(mut w: tar.Writer, root: str, rel: str, mut out: Vec<u8>, mut count: u64) -> () needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let st = std.sys.Fs.stat("$root/$rel")?
+    if st.kind != .File { fail error("expected file: $rel") }
+    let data = std.sys.Fs.read("$root/$rel")?
+    pack_write_file(mut w, rel, data, st.mode.to_u32() & 0o7777u32, st.modified.ns / 1_000_000_000i64, mut out)?
+    count += 1
+}
+
+priv fn pack_metadata_json(name: str, payload_sha: str, timestamp: str, mode: str, count: u64) -> str {
+    let n = ""
+    n.push_u64(count)
+    let out = "{\n"
+    out.push("  \"name\": ${json_escape(name)},\n")
+    out.push("  \"payload_sha256\": ${json_escape(payload_sha)},\n")
+    out.push("  \"payload_sha256_scope\": ${json_escape("tar before metadata.json was appended; the shipped .tar.gz digest is recorded in bones/manifest.txt")},\n")
+    out.push("  \"timestamp\": ${json_escape(timestamp)},\n")
+    out.push("  \"mode\": ${json_escape(mode)},\n")
+    out.push("  \"file_count\": $n\n")
+    out.push("}\n")
+    out
+}
+
+priv fn pack_append_metadata(payload: Vec<u8>, name: str, timestamp: str, mode: str, count: u64, now_sec: i64) -> Vec<u8> fails { Problem } {
+    let payload_sha = pack_sha256_hex(payload)
+    let meta = pack_metadata_json(name, payload_sha, timestamp, mode, count)
+    let meta_bytes = std.bytes.of_str(meta)
+    let meta_tar: Vec<u8> = []
+    let w = tar.Writer.new()
+    let h = tar.Header.file("metadata.json", meta_bytes.len())
+    h.mode = 0o644u32
+    h.mtime = now_sec
+    w.write_entry(h, meta_bytes, mut meta_tar) catch { _ => fail error("tar write failed: metadata.json") }
+    w.finish(mut meta_tar) catch { _ => fail error("tar finish failed: metadata.json") }
+    if payload.len() < 1024u64 { fail error("tar payload too short") }
+    let end = payload.len() - 1024u64
+    for i in end..payload.len() {
+        if payload[i] != 0u8 { fail error("tar payload missing end blocks") }
+    }
+    let final: Vec<u8> = []
+    final.push_bytes(payload[0..end])
+    final.push_bytes(meta_tar)
+    final
+}
+
+priv fn pack_gzip(tar_bytes: [u8]) -> Vec<u8> fails { Problem } {
+    let gz = std.compress.gzip.compress(tar_bytes)
+    let back = std.compress.gzip.decompress(gz, tar_bytes.len() + 1u64) catch { _ => fail error("Archive integrity check failed: gzip") }
+    if back.len() != tar_bytes.len() { fail error("Archive integrity check failed: gzip") }
+    for i in 0..tar_bytes.len() {
+        if back[i] != tar_bytes[i] { fail error("Archive integrity check failed: gzip") }
+    }
+    gz
+}
+
+priv fn pack_validate_tar(bytes: [u8]) fails { Problem } {
+    let r = tar.Reader.new()
+    r.push(bytes)
+    r.finish()
+    loop {
+        match r.next() catch { _ => fail error("Archive integrity check failed: tar") } {
+            .Entry { header } => { let _ = header },
+            .Data { at, len } => { let _ = at; let _ = len },
+            .EntryEnd => {},
+            .End => break,
+            .NeedMore => fail error("Archive integrity check failed: tar"),
+        }
+    }
+    r.expect_end() catch { _ => fail error("Archive integrity check failed: tar") }
+}
+
+priv fn pack_default_tar(s: Site, stamp: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let l = s.dirs
+    let filter = PackFilter { content_mode: false, self_mode: false, help_dir: "", archive_dir: "" }
+    let payload: Vec<u8> = []
+    let w = tar.Writer.new()
+    let count: u64 = 0
+    pack_write_walk(mut w, "${s.root}/${l.output}", l.output, filter, mut payload, mut count)?
+    w.finish(mut payload) catch { _ => fail error("tar finish failed") }
+    let final = pack_append_metadata(payload, "tomb-$stamp.tar", stamp, "default", count, pack_now_seconds())?
+    pack_validate_tar(final)?
+    final
+}
+
+priv fn pack_content_tar(s: Site, stamp: str) -> Vec<u8> needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let l = s.dirs
+    let filter = PackFilter { content_mode: true, self_mode: false, help_dir: "${l.content}/help", archive_dir: "" }
+    let payload: Vec<u8> = []
+    let w = tar.Writer.new()
+    let count: u64 = 0
+    pack_write_walk(mut w, "${s.root}/${l.content}", l.content, filter, mut payload, mut count)?
+    w.finish(mut payload) catch { _ => fail error("tar finish failed") }
+    pack_validate_tar(payload)?
+    payload
+}
+
+priv fn pack_self_tar(s: Site, stamp: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let l = s.dirs
+    let filter = PackFilter { content_mode: false, self_mode: true, help_dir: "", archive_dir: "bones/archive" }
+    let payload: Vec<u8> = []
+    let w = tar.Writer.new()
+    let count: u64 = 0
+    pack_write_single_file(mut w, s.root, "rotkeeper.sh", mut payload, mut count)?
+    pack_write_walk(mut w, "${s.root}/bones", "bones", filter, mut payload, mut count)?
+    pack_write_walk(mut w, "${s.root}/${l.content}", l.content, filter, mut payload, mut count)?
+    pack_write_walk(mut w, "${s.root}/${l.output}", l.output, filter, mut payload, mut count)?
+    w.finish(mut payload) catch { _ => fail error("tar finish failed") }
+    let final = pack_append_metadata(payload, "tombkit-$stamp.tar", stamp, "self", count, pack_now_seconds())?
+    pack_validate_tar(final)?
+    final
+}
+
+priv fn pack_frontmatter_json(source: str, path: str) -> str {
+    let text = source.replace("\r\n", "\n")
+    let lines = text.lines()
+    if lines.is_empty() { return "{}" }
+    let fm = ""
+    if (lines.get(0) ?? "") == "---" {
+        let end = lines.len()
+        for i in 1..lines.len() {
+            if lines[i] == "---" { end = i; break }
+        }
+        for i in 1..end {
+            if i > 1 { fm.push("\n") }
+            fm.push(lines[i])
+        }
+    } else {
+        fm = text.clone()
+    }
+    if fm.trim() == "" { return "{}" }
+    let d = parse(fm, path) catch { Problem { .. } => return "{}" }
+    let .Some(id) = d.root_id() else { return "{}" }
+    let n = resolve_node(d, id)
+    if d.kind(n) == .Scalar && d.is_null(n) { return "{}" }
+    json_pretty_at(d, n, 1)
+}
+
+priv fn pack_export_json(s: Site) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let l = s.dirs
+    let base = "${s.root}/${l.content}"
+    let entries: Vec<str> = []
+    for name in files(base)? {
+        if !name.ends_with(".md") { continue }
+        let rel = "${l.content}/$name"
+        let full = "$base/$name"
+        let abs = std.sys.Fs.resolve(full)?
+        let source = read(full)?
+        let fm = pack_frontmatter_json(source, rel)
+        let entry = "{\n"
+        entry.push("  \"absolute_path\": ${json_escape(abs)},\n")
+        entry.push("  \"relative_path\": ${json_escape(rel)},\n")
+        entry.push("  \"frontmatter\": $fm,\n")
+        entry.push("  \"source_markdown\": ${json_escape(source)}\n")
+        entry.push("}")
+        entries.push(move entry)
+    }
+    let out = "[\n"
+    for i in 0..entries.len() {
+        if i > 0 { out.push(",\n") }
+        out.push(entries[i])
+        out.push("\n")
+    }
+    out.push("]\n")
+    let _ = std.json.decode_value_bytes(std.bytes.of_str(out), std.json.MAX_VALUE_DEPTH) catch { _ => fail error("Generated JSON is invalid, aborting export.") }
+    out
+}
+
+priv fn pack_append_manifest(root: str, lines: Vec<str>) -> () needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let rel = "bones/manifest.txt"
+    check_target(root, rel)?
+    let existing = if inspect(root, rel)? is .Some(.File) { read("$root/$rel")? } else { "" }
+    let out = existing.clone()
+    for line in lines {
+        out.push(line)
+        out.push("\n")
+    }
+    publish(root, rel, out)?
+}
+
+priv fn pack_command(s: Site, args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let self_mode = false
+    let content_mode = false
+    let dry = false
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--self" { self_mode = true }
+        else if a == "--content" { content_mode = true }
+        else if a == "--dry-run" { dry = true }
+        i += 1
+    }
+    let l = s.dirs
+    let archive_dir = "bones/archive"
+    let default_mode = !self_mode && !content_mode
+    if dry {
+        let stamp = pack_stamp_base()?
+        if content_mode {
+            std.sys.Stdio.eprintln("[PLAN] would pack ${l.content} into $archive_dir/tomb-content-$stamp.tar.gz")
+        }
+        if default_mode {
+            if inspect(s.root, l.output)? is .Some(.Dir) {
+                std.sys.Stdio.eprintln("[PLAN] would pack ${l.output} into $archive_dir/tomb-$stamp.tar.gz")
+            } else {
+                std.sys.Stdio.eprintln("[PLAN] no output directory to pack: ${l.output} (skipping)")
+            }
+            std.sys.Stdio.eprintln("[PLAN] would export markdown from ${l.content} to $archive_dir/tomb-export-$stamp.json")
+        }
+        if self_mode {
+            std.sys.Stdio.eprintln("[PLAN] would pack full rotkeeper system into $archive_dir/tombkit-$stamp.tar.gz")
+        }
+        return "[DRY-RUN] pack plan for $stamp, no writes\n"
+    }
+    if default_mode && !(inspect(s.root, l.output)? is .Some(.Dir)) {
+        fail error("No output directory to pack: ${l.output}")
+    }
+    if content_mode && !(inspect(s.root, l.content)? is .Some(.Dir)) {
+        fail error("expected directory: ${l.content}")
+    }
+    if self_mode {
+        if !(inspect(s.root, "rotkeeper.sh")? is .Some(.File)) { fail error("rotkeeper.sh not found") }
+        if !(inspect(s.root, "bones")? is .Some(.Dir)) { fail error("expected directory: bones") }
+        if !(inspect(s.root, l.content)? is .Some(.Dir)) { fail error("expected directory: ${l.content}") }
+        if !(inspect(s.root, l.output)? is .Some(.Dir)) { fail error("expected directory: ${l.output}") }
+    }
+    check_dir(s.root, archive_dir)?
+    check_target(s.root, "bones/manifest.txt")?
+    let stamp = pack_stamp(s.root, archive_dir)?
+    std.sys.Fs.make_dir_all("${s.root}/$archive_dir")?
+    let summary = ""
+    if content_mode {
+        let tar_bytes = pack_content_tar(s, stamp)?
+        let gz = pack_gzip(tar_bytes)?
+        let name = "tomb-content-$stamp.tar.gz"
+        let rel = "$archive_dir/$name"
+        check_target(s.root, rel)?
+        publish(s.root, rel, gz)?
+        let sha = pack_sha256_hex(gz)
+        let lines: Vec<str> = ["$rel  $sha"]
+        pack_append_manifest(s.root, lines)?
+        summary.push("🧾 Archived source content to \"$rel\"\n")
+    }
+    if default_mode {
+        let tar_bytes = pack_default_tar(s, stamp)?
+        let gz = pack_gzip(tar_bytes)?
+        let name = "tomb-$stamp.tar.gz"
+        let rel = "$archive_dir/$name"
+        check_target(s.root, rel)?
+        publish(s.root, rel, gz)?
+        let sha = pack_sha256_hex(gz)
+        let lines: Vec<str> = ["$rel  $sha"]
+        pack_append_manifest(s.root, lines)?
+        summary.push("🧾 Archived to \"$rel\"\n")
+        let export_rel = "$archive_dir/tomb-export-$stamp.json"
+        check_target(s.root, export_rel)?
+        let export_text = pack_export_json(s)?
+        publish(s.root, export_rel, export_text)?
+        let export_lines: Vec<str> = [export_rel.clone()]
+        pack_append_manifest(s.root, export_lines)?
+        summary.push("✅ Export complete: \"$export_rel\"\n")
+    }
+    if self_mode {
+        let tar_bytes = pack_self_tar(s, stamp)?
+        let gz = pack_gzip(tar_bytes)?
+        let name = "tombkit-$stamp.tar.gz"
+        let rel = "$archive_dir/$name"
+        check_target(s.root, rel)?
+        publish(s.root, rel, gz)?
+        let sha = pack_sha256_hex(gz)
+        let lines: Vec<str> = ["$rel  $sha"]
+        pack_append_manifest(s.root, lines)?
+        summary.push("🧾 Archived full tombkit to \"$rel\"\n")
+    }
+    summary
+}

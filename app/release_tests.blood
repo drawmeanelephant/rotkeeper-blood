@@ -1,0 +1,94 @@
+namespace rk
+
+test "release version labels reject path separators and control bytes" {
+    assert release_version_ok("0.11.0")
+    assert release_version_ok("abc")
+    assert release_version_ok("v1.2.3")
+    assert !release_version_ok("")
+    assert !release_version_ok("../evil")
+    assert !release_version_ok("1.2/3")
+    assert !release_version_ok("a\\b")
+    assert !release_version_ok("a\nb")
+}
+
+test "release exclusions follow layout paths and artifact rules" {
+    let crypt = layout("crypt")?
+    let busy = layout("busy")?
+    let sterile = layout("sterile")?
+    assert release_excluded("output/index.html", crypt)
+    assert release_excluded("dist/index.html", sterile)
+    assert !release_excluded("output/index.html", sterile)
+    assert release_excluded("bones/logs/run.log", crypt)
+    assert release_excluded("home/content/docs/bones/archive/index.md", crypt)
+    assert release_excluded("home/content/docs/bones/logs/index.md", crypt)
+    assert release_excluded("home/content/docs/output/x", crypt)
+    assert release_excluded("bones/tmp/stage/x", crypt)
+    assert release_excluded("bones/archive/releases/x.zip", crypt)
+    assert release_excluded("bones/reports/r.md", crypt)
+    assert release_excluded("bones/book-reports/b.md", crypt)
+    assert release_excluded("home/content/messages/m.md", crypt)
+    assert release_excluded("src/content/messages/m.md", sterile)
+    assert release_excluded(".git/config", crypt)
+    assert release_excluded("nested/.github/workflow.yml", crypt)
+    assert release_excluded(".vscode/settings.json", crypt)
+    assert release_excluded(".freebuff/x", crypt)
+    assert release_excluded("home/assets/.DS_Store", crypt)
+    assert release_excluded("home/content/notes_temp.md", crypt)
+    assert !release_excluded("bones/config/rotkeeper.yaml", crypt)
+    assert !release_excluded("home/content/index.md", crypt)
+    assert !release_excluded(".gitignore", crypt)
+    assert !release_excluded("README.md", crypt)
+    assert !release_excluded("src/content/index.md", sterile)
+    assert !release_excluded("assets/a.txt", busy)
+}
+
+test "release allowlist verification catches every failure class" {
+    let l = layout("crypt")?
+    let valid: Vec<str> = [
+        "rotkeeper/",
+        "rotkeeper/rotkeeper.sh",
+        "rotkeeper/bones/",
+        "rotkeeper/bones/config/rotkeeper.yaml",
+        "rotkeeper/bones/config/version",
+        "rotkeeper/bones/config/release-manifest.txt",
+        "rotkeeper/bones/scripts/rc-utils.sh",
+        "rotkeeper/home/content/index.md",
+        "rotkeeper/README.md",
+    ]
+    assert release_verify_paths(valid, l).is_none()
+    let missing: Vec<str> = ["rotkeeper/rotkeeper.sh"]
+    let m = release_verify_paths(missing, l) ?? ""
+    assert m.contains("Required framework entry missing")
+    let outside: Vec<str> = valid.clone()
+    outside.push("other/file.txt")
+    let o = release_verify_paths(outside, l) ?? ""
+    assert o.contains("outside the framework root")
+    let unexpected: Vec<str> = valid.clone()
+    unexpected.push("rotkeeper/notes.txt")
+    let u = release_verify_paths(unexpected, l) ?? ""
+    assert u.contains("Unexpected root-level entry")
+    for bad_path in ["rotkeeper/bones/logs/run.log", "rotkeeper/bones/tmp/x", "rotkeeper/bones/archive/x", "rotkeeper/bones/reports/x", "rotkeeper/bones/book-reports/x", "rotkeeper/home/content/messages/x"] {
+        let forbidden: Vec<str> = valid.clone()
+        forbidden.push(bad_path.clone())
+        let f = release_verify_paths(forbidden, l) ?? ""
+        assert f.contains("Forbidden path")
+    }
+    for bad in ["rotkeeper/bones/.DS_Store", "rotkeeper/home/content/.env", "rotkeeper/home/content/.env.local", "rotkeeper/bones/id_rsa", "rotkeeper/bones/.npmrc", "rotkeeper/bones/notes_temp.md", "rotkeeper/bones/key.pem", "rotkeeper/bones/key.key", "rotkeeper/bones/key.p12", "rotkeeper/bones/x.pyc", "rotkeeper/bones/backup~"] {
+        let paths: Vec<str> = valid.clone()
+        paths.push(bad.clone())
+        let msg = release_verify_paths(paths, l) ?? ""
+        assert msg.contains("Forbidden artifact")
+    }
+}
+
+test "release manifest and zip attributes match the reference layout" {
+    let files: Vec<str> = ["rotkeeper/README.md", "rotkeeper/rotkeeper.sh"]
+    let manifest = release_manifest_text("0.11.0", files)
+    assert manifest == "Rotkeeper framework distribution manifest\nversion: 0.11.0\nmodel: framework distribution (dispatcher, bones system, templates, configuration, project docs)\nruleset: release allowlist v1 (explicit root entries, required spine, forbidden prefixes and artifacts)\nlisted_entries: 2\nentries:\nrotkeeper/README.md\nrotkeeper/rotkeeper.sh\n"
+    assert release_zip_attrs(.File, 0o644u32) == 0x81a40000u32
+    assert release_zip_attrs(.File, 0o755u32) == 0x81ed0000u32
+    assert release_zip_attrs(.Dir, 0o755u32) == 0x41ed0010u32
+    assert release_zip_path("", .Dir) == "rotkeeper/"
+    assert release_zip_path("bones", .Dir) == "rotkeeper/bones/"
+    assert release_zip_path("rotkeeper.sh", .File) == "rotkeeper/rotkeeper.sh"
+}

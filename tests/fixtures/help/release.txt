@@ -1,0 +1,26 @@
+rotkeeper-blood release — Package the canonical single-tier framework distribution (v0.10.0)
+
+Usage:
+  rotkeeper-blood release <VERSION> [options]
+
+Description:
+  Builds bones/archive/releases/rotkeeper-<VERSION>.zip from a staged tree that must
+  match an explicit root-entry allowlist, contain the framework spine,
+  and carry a generated manifest.
+
+Arguments:
+  VERSION        Version label for the distribution name (e.g. 0.8.0)
+
+Options:
+  --dry-run      Preview the release without writing archives
+  --verbose      Detailed output
+  --help, -h     Show help
+  --version, -v  Show version and quit
+
+Examples:
+  rotkeeper-blood release 0.8.0              # Package the distribution
+  rotkeeper-blood release 0.8.0 --dry-run    # Preview without writing
+
+Exit codes:
+  0    Success
+  1    Invalid usage or packaging failure
