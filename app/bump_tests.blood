@@ -1,0 +1,44 @@
+namespace rk
+
+test "bump parses strict X.Y.Z versions" {
+    assert bump_parse_xyz("0.10.0") == .Some((0u64, 10u64, 0u64))
+    assert bump_parse_xyz("01.02.03") == .Some((1u64, 2u64, 3u64))
+    assert bump_parse_xyz("1.2") == .None
+    assert bump_parse_xyz("1.2.3-beta") == .None
+    assert bump_parse_xyz("v1.2.3") == .None
+    assert bump_parse_xyz("1.2.3.4") == .None
+    assert bump_parse_xyz("") == .None
+    assert bump_parse_xyz("1.a.3") == .None
+    assert bump_parse_xyz("1.2.18446744073709551616") == .None
+}
+
+test "bump computes major, minor, patch and explicit targets" {
+    assert bump_next_version("0.10.0", false, false, true, "") == .Some("0.10.1")
+    assert bump_next_version("0.10.0", false, true, false, "") == .Some("0.11.0")
+    assert bump_next_version("0.10.0", true, false, false, "") == .Some("1.0.0")
+    assert bump_next_version("0.10.0", false, false, false, "2.3.4") == .Some("2.3.4")
+    assert bump_next_version("0.10.0", false, false, false, "2.3") == .None
+    assert bump_next_version("01.02.03", false, false, true, "") == .Some("01.02.4")
+    assert bump_next_version("01.02.03", false, true, false, "") == .Some("01.3.0")
+    assert bump_next_version("01.02.03", true, false, false, "") == .Some("2.0.0")
+}
+
+test "bump roadmap insertion follows the first living buildlog marker" {
+    let text = "# Road\n<!-- LIVING_BUILDLOG_START -->\n* `v0.10.0` - old\n<!-- LIVING_BUILDLOG_START -->\n"
+    let entry = "* `v0.10.1` - (2026-01-02 03:04) - Test"
+    let out = bump_render_roadmap(text, entry) ?? ""
+    assert out == "# Road\n<!-- LIVING_BUILDLOG_START -->\n* `v0.10.1` - (2026-01-02 03:04) - Test\n* `v0.10.0` - old\n<!-- LIVING_BUILDLOG_START -->\n"
+    assert bump_render_roadmap("# Road\n", entry).is_none()
+    let no_newline = "<!-- LIVING_BUILDLOG_START -->"
+    assert (bump_render_roadmap(no_newline, entry) ?? "") == "<!-- LIVING_BUILDLOG_START -->\n* `v0.10.1` - (2026-01-02 03:04) - Test\n"
+}
+
+test "bump changelog insertion precedes the first release header" {
+    let text = "## [0.10.0] - 2026-12-20\n\n- Old\n\n## [0.9.0] - 2026-10-11\n"
+    let out = bump_render_changelog(text, "0.10.1", "2026-01-02", "Test") ?? ""
+    assert out == "## [0.10.1] - 2026-01-02\n\n- Test\n\n## [0.10.0] - 2026-12-20\n\n- Old\n\n## [0.9.0] - 2026-10-11\n"
+    assert bump_render_changelog("# Changelog\n", "0.10.1", "2026-01-02", "Test").is_none()
+    let no_newline = "## [0.10.0] - 2026-12-20"
+    assert (bump_render_changelog(no_newline, "0.10.1", "2026-01-02", "Test") ?? "") == "## [0.10.1] - 2026-01-02\n\n- Test\n\n## [0.10.0] - 2026-12-20\n"
+    assert bump_render_version("0.10.1") == "0.10.1\n"
+}

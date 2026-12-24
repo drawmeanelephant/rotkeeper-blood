@@ -1,0 +1,26 @@
+rotkeeper-blood pack — Ritual Compression Packager (v0.10.0)
+
+Usage:
+  rotkeeper-blood pack [options]
+
+Description:
+  Archives rendered output into a unique versioned tar.gz tomb.
+  Default mode packs output/; --self bundles the whole system;
+  --content preserves source content only.
+
+Options:
+  --self           Archive the full Rotkeeper system (rotkeeper.sh, bones/, home/, output/)
+  --content        Archive only the home/content directory to preserve source files
+  --dry-run        Preview actions without writing files
+  --verbose        Enable detailed debug logging
+  --help, -h       Show this help message and exit
+  --version, -v    Show script version and quit
+
+Examples:
+  rotkeeper-blood pack                    # Archive rendered output into a tomb
+  rotkeeper-blood pack --self             # Full-system bundle
+  rotkeeper-blood pack --content --dry-run
+
+Exit codes:
+  0    Success
+  1    Packaging or archive-validation failure

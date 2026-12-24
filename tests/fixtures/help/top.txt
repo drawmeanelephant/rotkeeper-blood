@@ -8,6 +8,9 @@ Commands:
   status      Display environment health status reports
   render      Convert Markdown content into HTML with the native renderer
   assets      Mirror assets and generate a checksum manifest
+  pack        Archive output, content or the full system into tar.gz tombs
+  release     Package the canonical framework distribution zip
+  bump        Record a microrelease update and synchronize version markers
   links       Audit rendered HTML links and local asset references
   a11y        Audit theme accessibility: contrast, focus states, legibility
 
@@ -16,6 +19,9 @@ Examples:
   rotkeeper-blood status --short
   rotkeeper-blood render --dry-run
   rotkeeper-blood assets
+  rotkeeper-blood pack --dry-run
+  rotkeeper-blood release 0.11.0 --dry-run
+  rotkeeper-blood bump --patch -m "Fix wrap bug"
   rotkeeper-blood links --verbose
   rotkeeper-blood a11y --json
 

@@ -1,0 +1,30 @@
+rotkeeper-blood bump — Explicit semver version bump (v0.10.0)
+
+Usage:
+  rotkeeper-blood bump [--major|--minor|--patch|--to X.Y.Z] -m MESSAGE [options]
+
+Description:
+  Records a microrelease update: writes the version marker and
+  synchronizes CHANGELOG.md and the roadmap. Exactly one of --major,
+  --minor, --patch, or --to is required.
+
+Options:
+  --major            Bump major segment: 0.5.1 -> 1.0.0
+  --minor            Bump minor segment: 0.5.1 -> 0.6.0
+  --patch            Bump patch segment: 0.5.1 -> 0.5.2
+  --to VERSION       Set an explicit semver-style version (X.Y.Z)
+  --message, -m MSG  Update message recorded in CHANGELOG.md and the roadmap
+  --commit           Unsupported pending the upstream pkg/git write API
+  --dry-run          Preview changes without saving
+  --verbose          Detailed output
+  --help, -h         Show help
+  --version, -v      Show version and quit
+
+Examples:
+  rotkeeper-blood bump --patch -m "Fix wrap bug"                 # Patch bump
+  rotkeeper-blood bump --to 0.8.0 -m "UX pass"                  # Explicit version
+  rotkeeper-blood bump --minor -m "..." --dry-run                # Preview only
+
+Exit codes:
+  0    Success
+  1    Invalid input or bump failure

@@ -2,5 +2,5 @@ Package {
     name: "rk"
     src: "."
     entry: "rk.main"
-    deps: [Dep { name: "md" }, Dep { name: "yaml" }]
+    deps: [Dep { name: "md" }, Dep { name: "yaml" }, Dep { name: "tar" }, Dep { name: "zip" }]
 }

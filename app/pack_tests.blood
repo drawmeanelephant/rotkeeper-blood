@@ -1,0 +1,50 @@
+namespace rk
+
+test "pack exclusions follow content and self modes" {
+    let none = PackFilter { content_mode: false, self_mode: false, help_dir: "", archive_dir: "" }
+    assert !pack_excluded("output/index.html", none)
+    assert !pack_excluded("home/content/help/index.md", none)
+    let content = PackFilter { content_mode: true, self_mode: false, help_dir: "home/content/help", archive_dir: "" }
+    assert pack_excluded("home/content/help", content)
+    assert pack_excluded("home/content/help/index.md", content)
+    assert pack_excluded("home/content/note_temp.md", content)
+    assert pack_excluded("home/content/docs/draft_temp.md", content)
+    assert !pack_excluded("home/content/index.md", content)
+    assert !pack_excluded("home/content/temp.md", content)
+    let self_mode = PackFilter { content_mode: false, self_mode: true, help_dir: "", archive_dir: "bones/archive" }
+    assert pack_excluded("bones/archive", self_mode)
+    assert pack_excluded("bones/archive/tomb.tar.gz", self_mode)
+    assert pack_excluded("bones/archive/releases/rotkeeper-0.1.0.zip", self_mode)
+    assert pack_excluded("home/content/docs/bones/archive", self_mode)
+    assert pack_excluded("home/content/docs/bones/archive/index.md", self_mode)
+    assert !pack_excluded("bones/archives/keep.txt", self_mode)
+    assert !pack_excluded("bones/manifest.txt", self_mode)
+}
+
+test "pack metadata JSON matches the reference field order and text" {
+    let meta = pack_metadata_json("tomb-2026-01-02_030405-1234.tar", "abc", "2026-01-02_030405-1234", "default", 4u64)
+    assert meta == "{\n  \"name\": \"tomb-2026-01-02_030405-1234.tar\",\n  \"payload_sha256\": \"abc\",\n  \"payload_sha256_scope\": \"tar before metadata.json was appended; the shipped .tar.gz digest is recorded in bones/manifest.txt\",\n  \"timestamp\": \"2026-01-02_030405-1234\",\n  \"mode\": \"default\",\n  \"file_count\": 4\n}\n"
+}
+
+test "pack frontmatter JSON handles maps, missing and malformed blocks" {
+    let map = pack_frontmatter_json("---\ntitle: Home\ntags: [a, b]\n---\n# Home\n", "index.md")
+    assert map == "{\n    \"title\": \"Home\",\n    \"tags\": [\n      \"a\",\n      \"b\"\n    ]\n  }"
+    assert pack_frontmatter_json("# Home\n", "index.md") == "{}"
+    assert pack_frontmatter_json("temp\n", "note.md") == "\"temp\""
+    assert pack_frontmatter_json("---\ntitle: X\n", "unclosed.md") == "{\n    \"title\": \"X\"\n  }"
+    assert pack_frontmatter_json("---\ntitle: [unclosed\n---\n", "index.md") == "{}"
+    assert pack_frontmatter_json("---\n---\n", "index.md") == "{}"
+}
+
+test "pack sha256 and gzip/tar validation round-trip" {
+    assert pack_sha256_hex(std.bytes.of_str("abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let out: Vec<u8> = []
+    let w = tar.Writer.new()
+    let h = tar.Header.file("a.txt", 5u64)
+    h.mode = 0o640u32
+    w.write_entry(h, b"hello", mut out)?
+    w.finish(mut out)?
+    pack_validate_tar(out)?
+    let gz = pack_gzip(out)?
+    assert gz.len() > 10u64
+}

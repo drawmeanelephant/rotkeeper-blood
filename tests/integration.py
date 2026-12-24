@@ -1638,10 +1638,16 @@ def status_fixture(root):
     assert_snapshot("help/preflight.txt", help_site, invoke(help_site, "preflight", "--help").stdout)
     assert_snapshot("help/render.txt", help_site, invoke(help_site, "render", "--help").stdout)
     assert_snapshot("help/assets.txt", help_site, invoke(help_site, "assets", "--help").stdout)
+    assert_snapshot("help/pack.txt", help_site, invoke(help_site, "pack", "--help").stdout)
+    assert_snapshot("help/release.txt", help_site, invoke(help_site, "release", "--help").stdout)
+    assert_snapshot("help/bump.txt", help_site, invoke(help_site, "bump", "--help").stdout)
     assert_snapshot("help/links.txt", help_site, invoke(help_site, "links", "--help").stdout)
     assert_snapshot("help/a11y.txt", help_site, invoke(help_site, "a11y", "--help").stdout)
     assert invoke(help_site, "help").stdout == invoke(help_site, "--help").stdout
     assert invoke(help_site, "status", "--version").stdout == "rotkeeper-blood status v0.10.0\n"
+    assert invoke(help_site, "pack", "--version").stdout == "rotkeeper-blood pack v0.10.0\n"
+    assert invoke(help_site, "release", "--version").stdout == "rotkeeper-blood release v0.10.0\n"
+    assert invoke(help_site, "bump", "--version").stdout == "rotkeeper-blood bump v0.10.0\n"
     assert invoke(help_site, "links", "--version").stdout == "rotkeeper-blood links v0.10.0\n"
     assert invoke(help_site, "a11y", "--version").stdout == "rotkeeper-blood a11y v0.10.0\n"
     assert invoke(help_site, "links", "-v").stdout == "rotkeeper-blood links v0.10.0\n"
@@ -2277,6 +2283,841 @@ def links_a11y_differential_fixture(root):
     print("links and a11y differential fixture passed")
 
 
+def write_fixture_file(path, data, mode=0o644):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(data, str):
+        data = data.encode()
+    path.write_bytes(data)
+    os.chmod(path, mode)
+
+
+def tar_logical(path):
+    import io
+    import tarfile
+    result = {}
+    with tarfile.open(path, "r:gz") as tf:
+        for m in tf.getmembers():
+            name = m.name.rstrip("/")
+            if not name:
+                continue
+            if any(part.startswith("._") for part in name.split("/")):
+                continue
+            if m.isdir():
+                result[name + "/"] = ("dir", m.mode & 0o7777, b"")
+            elif m.isfile():
+                f = tf.extractfile(m)
+                result[name] = ("file", m.mode & 0o7777, f.read() if f else b"")
+            else:
+                result[name] = ("other", m.mode & 0o7777, b"")
+    return result
+
+
+def tar_metadata(path):
+    import io
+    import tarfile
+    with tarfile.open(path, "r:gz") as tf:
+        try:
+            f = tf.extractfile("metadata.json")
+        except KeyError:
+            return None
+        return json.loads(f.read().decode()) if f else None
+
+
+def tar_payload_sha(path):
+    import gzip
+    raw = gzip.decompress(Path(path).read_bytes())
+    off = 0
+    while off + 512 <= len(raw):
+        block = raw[off:off + 512]
+        if block == b"\0" * 512:
+            break
+        name = block[:100].split(b"\0")[0]
+        size_field = block[124:136].split(b"\0")[0].strip()
+        try:
+            size = int(size_field, 8) if size_field else 0
+        except ValueError:
+            size = 0
+        if b"metadata" in name:
+            return hashlib.sha256(raw[:off] + b"\0" * 1024).hexdigest()
+        off += 512 + ((size + 511) // 512) * 512
+    return None
+
+
+def zip_logical(path):
+    import zipfile
+    result = {}
+    with zipfile.ZipFile(path) as z:
+        assert z.testzip() is None
+        for info in z.infolist():
+            name = info.filename
+            mode = (info.external_attr >> 16) & 0o7777
+            if name.endswith("/"):
+                result[name] = ("dir", mode, b"")
+            else:
+                result[name] = ("file", mode, z.read(info))
+    return result
+
+
+def normalize_bump_text(text):
+    text = re.sub(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", "<TS>", text)
+    text = re.sub(r"\d{4}-\d{2}-\d{2}", "<DATE>", text)
+    return text
+
+
+def pack_site(root, name):
+    site = root / name
+    for rel in ["bones/config", "bones/templates", "bones/meta", "bones/scripts",
+                "home/content/docs/road-to-bones", "home/content/help", "home/content/sub",
+                "home/assets/nested", "output/sub"]:
+        (site / rel).mkdir(parents=True, exist_ok=True)
+    write_fixture_file(site / "bones/config/rotkeeper.yaml",
+                       "layout_style: crypt\nmarkdown_extensions: [comments]\ndefault_template: test.html\n")
+    write_fixture_file(site / "bones/config/version", "0.10.0\n")
+    write_fixture_file(site / "bones/templates/test.html", "<title>$title$</title>$body$ $assets_root$\n")
+    write_fixture_file(site / "bones/scripts/rc-utils.sh", "#!/usr/bin/env bash\necho utils\n", 0o755)
+    write_fixture_file(site / "rotkeeper.sh", "#!/usr/bin/env bash\necho hi\n", 0o755)
+    write_fixture_file(site / "CHANGELOG.md", "## [0.10.0] - 2026-12-20\n\n- Initial\n")
+    write_fixture_file(site / "home/content/docs/road-to-bones/index.md",
+                       "---\ntitle: Road\n---\n# Road\n<!-- LIVING_BUILDLOG_START -->\n* `v0.10.0` - (2026-12-20 18:30) - Initial\n")
+    write_fixture_file(site / "home/content/index.md", "---\ntitle: Home\ntags: [a, b]\n---\n# Home\n")
+    write_fixture_file(site / "home/content/help/index.md", "---\ntitle: Help\n---\n# Help\n")
+    write_fixture_file(site / "home/content/note_temp.md", "temp\n")
+    write_fixture_file(site / "home/content/sub/nested.md", "---\ntitle: Nested\n---\n# Nested\n")
+    write_fixture_file(site / "home/assets/a.txt", "alpha", 0o751)
+    write_fixture_file(site / "home/assets/nested/b.bin", bytes(range(256)))
+    write_fixture_file(site / "output/index.html", "<h1>Home</h1>\n", 0o640)
+    write_fixture_file(site / "output/sub/page.html", "<h1>Sub</h1>\n", 0o755)
+    write_fixture_file(site / "output/empty.bin", b"")
+    write_fixture_file(site / "output/nested/blob.bin", bytes(range(256)) * 3)
+    return site
+
+
+def pack_fixture(root):
+    site = pack_site(root, "pack-native")
+    before = snapshot(site)
+    result = invoke(site, "pack", "--dry-run")
+    assert snapshot(site) == before
+    assert not (site / "bones/archive").exists()
+    assert "[DRY-RUN]" in result.stdout and "no writes" in result.stdout
+
+    result = invoke(site, "pack")
+    assert "Archived to" in result.stdout and "Export complete" in result.stdout
+    tombs = sorted((site / "bones/archive").glob("tomb-*.tar.gz"))
+    tombs = [p for p in tombs if not p.name.startswith("tomb-content-")]
+    assert len(tombs) == 1
+    tomb = tombs[0]
+    stamp = tomb.name[len("tomb-"):-len(".tar.gz")]
+    export = site / f"bones/archive/tomb-export-{stamp}.json"
+    assert export.exists()
+    manifest_lines = (site / "bones/manifest.txt").read_text().splitlines()
+    assert len(manifest_lines) == 2
+    assert manifest_lines[0] == f"bones/archive/{tomb.name}  {hashlib.sha256(tomb.read_bytes()).hexdigest()}"
+    assert manifest_lines[1] == f"bones/archive/{export.name}"
+
+    logical = tar_logical(tomb)
+    assert sorted(logical) == [
+        "metadata.json", "output/", "output/empty.bin", "output/index.html",
+        "output/nested/", "output/nested/blob.bin", "output/sub/", "output/sub/page.html"]
+    assert logical["output/"][0] == "dir" and logical["output/"][1] == 0o755
+    assert logical["output/index.html"] == ("file", 0o640, b"<h1>Home</h1>\n")
+    assert logical["output/sub/page.html"] == ("file", 0o755, b"<h1>Sub</h1>\n")
+    assert logical["output/empty.bin"] == ("file", 0o644, b"")
+    assert logical["output/nested/blob.bin"][2] == bytes(range(256)) * 3
+    meta = tar_metadata(tomb)
+    assert meta["name"] == f"tomb-{stamp}.tar"
+    assert meta["mode"] == "default" and meta["file_count"] == 7
+    assert meta["timestamp"] == stamp
+    assert re.fullmatch(r"[0-9a-f]{64}", meta["payload_sha256"])
+    assert meta["payload_sha256"] == tar_payload_sha(tomb)
+    assert "tar before metadata.json was appended" in meta["payload_sha256_scope"]
+
+    exported = json.loads(export.read_text())
+    by_rel = {e["relative_path"]: e for e in exported}
+    assert sorted(by_rel) == [
+        "home/content/docs/road-to-bones/index.md", "home/content/help/index.md",
+        "home/content/index.md", "home/content/note_temp.md", "home/content/sub/nested.md"]
+    home = by_rel["home/content/index.md"]
+    assert home["absolute_path"] == str((site / "home/content/index.md").resolve())
+    assert home["frontmatter"] == {"title": "Home", "tags": ["a", "b"]}
+    assert home["source_markdown"] == (site / "home/content/index.md").read_text()
+    assert by_rel["home/content/note_temp.md"]["frontmatter"] == "temp"
+
+    result = invoke(site, "pack", "--content")
+    assert "Archived source content" in result.stdout
+    content_tombs = sorted((site / "bones/archive").glob("tomb-content-*.tar.gz"))
+    assert len(content_tombs) == 1
+    content = content_tombs[0]
+    content_logical = tar_logical(content)
+    assert sorted(content_logical) == [
+        "home/content/", "home/content/docs/", "home/content/docs/road-to-bones/",
+        "home/content/docs/road-to-bones/index.md", "home/content/index.md",
+        "home/content/sub/", "home/content/sub/nested.md"]
+    assert "home/content/help/" not in content_logical
+    assert "home/content/note_temp.md" not in content_logical
+    assert tar_metadata(content) is None
+    last = (site / "bones/manifest.txt").read_text().splitlines()[-1]
+    assert last == f"bones/archive/{content.name}  {hashlib.sha256(content.read_bytes()).hexdigest()}"
+
+    result = invoke(site, "pack", "--self")
+    assert "Archived full tombkit" in result.stdout
+    self_tombs = sorted((site / "bones/archive").glob("tombkit-*.tar.gz"))
+    assert len(self_tombs) == 1
+    self_tomb = self_tombs[0]
+    self_logical = tar_logical(self_tomb)
+    assert "rotkeeper.sh" in self_logical
+    assert "bones/config/rotkeeper.yaml" in self_logical
+    assert "home/content/help/index.md" in self_logical
+    assert "home/content/note_temp.md" in self_logical
+    assert "output/index.html" in self_logical
+    assert not any(k.startswith("bones/archive") for k in self_logical)
+    self_meta = tar_metadata(self_tomb)
+    assert self_meta["name"] == f"tombkit-{self_tomb.name[len('tombkit-'):-len('.tar.gz')]}.tar"
+    assert self_meta["mode"] == "self"
+    assert self_meta["file_count"] == len(self_logical) - 1
+    assert self_meta["payload_sha256"] == tar_payload_sha(self_tomb)
+    last = (site / "bones/manifest.txt").read_text().splitlines()[-1]
+    assert last == f"bones/archive/{self_tomb.name}  {hashlib.sha256(self_tomb.read_bytes()).hexdigest()}"
+
+    invoke(site, "pack")
+    invoke(site, "pack")
+    names = [p.name for p in (site / "bones/archive").glob("tomb-*.tar.gz") if not p.name.startswith("tomb-content-")]
+    assert len(names) == len(set(names)) == 3
+
+    shutil.rmtree(site / "output")
+    before = snapshot(site)
+    result = invoke(site, "pack", expected=1)
+    assert "No output directory to pack" in result.stderr
+    assert snapshot(site) == before
+    invoke(site, "pack", "--dry-run")
+    assert snapshot(site) == before
+    (site / "output").mkdir()
+    write_fixture_file(site / "output/index.html", "<h1>Home</h1>\n", 0o640)
+
+    outside = root / "pack-outside"
+    outside.write_bytes(b"secret")
+    (site / "output/evil-link").symlink_to(outside)
+    before = snapshot(site)
+    result = invoke(site, "pack", expected=1)
+    assert "refusing" in result.stderr
+    assert snapshot(site) == before
+    (site / "output/evil-link").unlink()
+
+    manifest = site / "bones/manifest.txt"
+    manifest_bytes = manifest.read_bytes()
+    manifest.unlink()
+    manifest.symlink_to(outside)
+    before = snapshot(site)
+    result = invoke(site, "pack", expected=1)
+    assert "refusing" in result.stderr
+    assert snapshot(site) == before
+    assert outside.read_bytes() == b"secret"
+    manifest.unlink()
+    manifest.write_bytes(manifest_bytes)
+
+    (site / "rotkeeper.sh").rename(site / "rotkeeper.sh.bak")
+    before = snapshot(site)
+    result = invoke(site, "pack", "--self", expected=1)
+    assert "rotkeeper.sh not found" in result.stderr
+    assert snapshot(site) == before
+    (site / "rotkeeper.sh.bak").rename(site / "rotkeeper.sh")
+    print("pack fixture passed")
+
+
+def release_site(root, name, style="crypt"):
+    site = root / name
+    for rel in ["bones/config", "bones/templates", "bones/scripts", "bones/meta",
+                "home/content/docs", "home/content/help", "home/assets", "output",
+                "docs", "scripts"]:
+        (site / rel).mkdir(parents=True, exist_ok=True)
+    write_fixture_file(site / "bones/config/rotkeeper.yaml",
+                       f"layout_style: {style}\nmarkdown_extensions: [comments]\ndefault_template: test.html\n")
+    write_fixture_file(site / "bones/config/version", "0.10.0\n")
+    write_fixture_file(site / "bones/templates/test.html", "<title>$title$</title>$body$ $assets_root$\n")
+    write_fixture_file(site / "bones/scripts/rc-utils.sh", "#!/usr/bin/env bash\necho utils\n", 0o755)
+    write_fixture_file(site / "bones/meta/index.soul.md", "---\ntitle: Soul\n---\n")
+    write_fixture_file(site / "bones/asset-manifest.yaml", "# assets: []\n")
+    write_fixture_file(site / "rotkeeper.sh", "#!/usr/bin/env bash\necho hi\n", 0o755)
+    write_fixture_file(site / "rotatui.sh", "#!/usr/bin/env bash\necho ui\n", 0o644)
+    write_fixture_file(site / "README.md", "# Readme\n")
+    write_fixture_file(site / "CHANGELOG.md", "## [0.10.0] - 2026-12-20\n\n- Initial\n")
+    write_fixture_file(site / "AGENTS.md", "# Agents\n")
+    write_fixture_file(site / ".gitignore", "output/\n")
+    write_fixture_file(site / ".editorconfig", "root = true\n")
+    write_fixture_file(site / "docs/guide.md", "# Guide\n")
+    write_fixture_file(site / "scripts/setup.sh", "#!/usr/bin/env bash\necho setup\n", 0o755)
+    write_fixture_file(site / "home/content/index.md", "---\ntitle: Home\n---\n# Home\n")
+    write_fixture_file(site / "home/content/docs/guide.md", "# Guide\n")
+    write_fixture_file(site / "home/content/help/index.md", "# Help\n")
+    write_fixture_file(site / "home/assets/a.txt", "alpha", 0o640)
+    write_fixture_file(site / "output/leak.html", "leak\n")
+    write_fixture_file(site / "bones/logs/run.log", "log\n")
+    write_fixture_file(site / "bones/tmp/stage/x", "tmp\n")
+    write_fixture_file(site / "bones/archive/old.tar.gz", b"old")
+    write_fixture_file(site / "bones/archive/releases/old.zip", b"old")
+    write_fixture_file(site / "bones/reports/r.md", "report\n")
+    write_fixture_file(site / "bones/book-reports/b.md", "book\n")
+    write_fixture_file(site / "home/content/messages/m.md", "message\n")
+    write_fixture_file(site / ".git/config", "[core]\n")
+    write_fixture_file(site / ".github/workflow.yml", "name: ci\n")
+    write_fixture_file(site / ".vscode/settings.json", "{}\n")
+    write_fixture_file(site / ".freebuff/x", "x\n")
+    write_fixture_file(site / "home/assets/.DS_Store", b"junk")
+    write_fixture_file(site / "home/content/notes_temp.md", "temp\n")
+    if style == "busy":
+        (site / "home/assets").rename(site / "assets")
+        (site / "bones/templates").rename(site / "templates")
+    elif style == "sterile":
+        (site / "src").mkdir()
+        (site / "home/assets").rename(site / "src/assets")
+        (site / "config").mkdir()
+        (site / "bones/templates").rename(site / "config/templates")
+        (site / "home/content").rename(site / "src/content")
+        (site / "output").rename(site / "dist")
+    return site
+
+
+def release_fixture(root):
+    site = release_site(root, "release-native")
+    before = snapshot(site)
+    result = invoke(site, "release", "0.11.0", "--dry-run")
+    assert snapshot(site) == before
+    assert not (site / "bones/archive/releases/rotkeeper-0.11.0.zip").exists()
+    assert "[DRY-RUN]" in result.stdout and "rotkeeper-0.11.0.zip" in result.stdout
+
+    result = invoke(site, "release", "0.11.0")
+    assert "Release complete" in result.stdout and "rotkeeper-0.11.0.zip" in result.stdout
+    zip_path = site / "bones/archive/releases/rotkeeper-0.11.0.zip"
+    assert zip_path.exists()
+    logical = zip_logical(zip_path)
+    assert "rotkeeper/" in logical and logical["rotkeeper/"][0] == "dir"
+    assert logical["rotkeeper/rotkeeper.sh"] == ("file", 0o755, b"#!/usr/bin/env bash\necho hi\n")
+    assert logical["rotkeeper/bones/scripts/rc-utils.sh"][1] == 0o755
+    assert logical["rotkeeper/home/assets/a.txt"] == ("file", 0o640, b"alpha")
+    assert logical["rotkeeper/README.md"][1] == 0o644
+    assert logical["rotkeeper/bones/"][0] == "dir" and logical["rotkeeper/bones/"][1] == 0o755
+    for excluded in ["rotkeeper/output/", "rotkeeper/bones/logs/", "rotkeeper/bones/tmp/",
+                     "rotkeeper/bones/archive/", "rotkeeper/bones/reports/",
+                     "rotkeeper/bones/book-reports/", "rotkeeper/home/content/messages/",
+                     "rotkeeper/.git/", "rotkeeper/.github/", "rotkeeper/.vscode/",
+                     "rotkeeper/.freebuff/", "rotkeeper/home/assets/.DS_Store",
+                     "rotkeeper/home/content/notes_temp.md"]:
+        assert excluded not in logical, excluded
+    assert all(k.startswith("rotkeeper/") for k in logical)
+    manifest = logical["rotkeeper/bones/config/release-manifest.txt"][2].decode()
+    lines = manifest.splitlines()
+    assert lines[0] == "Rotkeeper framework distribution manifest"
+    assert lines[1] == "version: 0.11.0"
+    assert lines[3] == "ruleset: release allowlist v1 (explicit root entries, required spine, forbidden prefixes and artifacts)"
+    listed = int(lines[4].split(": ")[1])
+    entries = lines[6:]
+    assert listed == len(entries)
+    assert entries == sorted(entries)
+    assert entries == sorted(k for k, v in logical.items() if v[0] == "file" and k != "rotkeeper/bones/config/release-manifest.txt")
+    for req in ["rotkeeper/rotkeeper.sh", "rotkeeper/bones/config/rotkeeper.yaml",
+                "rotkeeper/bones/config/version", "rotkeeper/bones/config/release-manifest.txt",
+                "rotkeeper/bones/scripts/rc-utils.sh"]:
+        assert req in logical
+    first_bytes = zip_path.read_bytes()
+    invoke(site, "release", "0.11.0")
+    assert zip_path.read_bytes() == first_bytes
+
+    invoke(site, "release")
+    assert (site / "bones/archive/releases/rotkeeper-0.10.0.zip").exists()
+
+    before = snapshot(site)
+    for bad in ["../evil", "1.2/../../x", "a\\b"]:
+        result = invoke(site, "release", bad, expected=1)
+        assert "Invalid release version" in result.stderr
+    result = invoke(site, "release", "--bogus", expected=1)
+    assert "Unknown flag" in result.stderr
+    result = invoke(site, "release", "0.11.0", "--bogus", expected=1)
+    assert "Unknown flag" in result.stderr
+    assert snapshot(site) == before
+
+    unexpected = site / "unexpected.txt"
+    unexpected.write_text("x\n")
+    before = snapshot(site)
+    result = invoke(site, "release", "0.12.0", expected=1)
+    assert "Unexpected root-level entry" in result.stderr
+    assert not (site / "bones/archive/releases/rotkeeper-0.12.0.zip").exists()
+    assert snapshot(site) == before
+    unexpected.unlink()
+
+    for rel in ["bones/secret.pem", "home/content/.env"]:
+        path = site / rel
+        path.write_text("secret\n")
+        before = snapshot(site)
+        result = invoke(site, "release", "0.12.0", expected=1)
+        assert "Forbidden artifact" in result.stderr
+        assert not (site / "bones/archive/releases/rotkeeper-0.12.0.zip").exists()
+        assert snapshot(site) == before
+        path.unlink()
+
+    rc_utils = site / "bones/scripts/rc-utils.sh"
+    rc_utils.rename(site / "bones/scripts/rc-utils.sh.bak")
+    before = snapshot(site)
+    result = invoke(site, "release", "0.12.0", expected=1)
+    assert "Required framework entry missing" in result.stderr
+    assert not (site / "bones/archive/releases/rotkeeper-0.12.0.zip").exists()
+    assert snapshot(site) == before
+    (site / "bones/scripts/rc-utils.sh.bak").rename(rc_utils)
+
+    for style, output_rel, content_rel in [("busy", "output", "home/content"), ("sterile", "dist", "src/content")]:
+        other = release_site(root, f"release-native-{style}", style)
+        invoke(other, "release", "0.11.0")
+        z = other / "bones/archive/releases/rotkeeper-0.11.0.zip"
+        assert z.exists()
+        inv = zip_logical(z)
+        assert f"rotkeeper/{output_rel}/" not in inv
+        assert f"rotkeeper/{content_rel}/messages/" not in inv
+        assert "rotkeeper/bones/config/release-manifest.txt" in inv
+        assert "rotkeeper/rotkeeper.sh" in inv
+    print("release fixture passed")
+
+
+def bump_site(root, name, style="crypt"):
+    site = root / name
+    content = "home/content" if style != "sterile" else "src/content"
+    assets = "home/assets" if style == "crypt" else ("assets" if style == "busy" else "src/assets")
+    for rel in ["bones/config", "bones/templates", "bones/meta", assets, f"{content}/docs/road-to-bones", f"{content}/help"]:
+        (site / rel).mkdir(parents=True, exist_ok=True)
+    write_fixture_file(site / "bones/config/rotkeeper.yaml",
+                       f"layout_style: {style}\nmarkdown_extensions: [comments]\ndefault_template: test.html\n")
+    write_fixture_file(site / "bones/config/version", "0.10.0\n")
+    write_fixture_file(site / "bones/templates/test.html", "<title>$title$</title>$body$ $assets_root$\n")
+    write_fixture_file(site / f"{content}/index.md", "---\ntitle: Home\n---\n# Home\n")
+    write_fixture_file(site / f"{content}/docs/road-to-bones/index.md",
+                       "---\ntitle: Road\n---\n# Road\n<!-- LIVING_BUILDLOG_START -->\n* `v0.10.0` - (2026-12-20 18:30) - Initial\n")
+    write_fixture_file(site / "CHANGELOG.md", "## [0.10.0] - 2026-12-20\n\n- Initial\n")
+    if style == "busy":
+        (site / "bones/templates").rename(site / "templates")
+    elif style == "sterile":
+        (site / "config").mkdir()
+        (site / "bones/templates").rename(site / "config/templates")
+    return site
+
+
+def bump_fixture(root):
+    site = bump_site(root, "bump-native")
+    before = snapshot(site)
+    result = invoke(site, "bump", "--patch", "-m", "Test patch", "--dry-run")
+    assert snapshot(site) == before
+    assert "Would inject into roadmap" in result.stdout
+    assert "Would prepend to CHANGELOG.md" in result.stdout
+    assert "Would write 0.10.1" in result.stdout
+    assert "Would commit changes with message: bump: 0.10.1 - Test patch" in result.stdout
+
+    invoke(site, "bump", "--patch", "-m", "Test patch")
+    assert (site / "bones/config/version").read_text() == "0.10.1\n"
+    changelog = (site / "CHANGELOG.md").read_text()
+    assert re.match(r"## \[0\.10\.1\] - \d{4}-\d{2}-\d{2}\n\n- Test patch\n\n## \[0\.10\.0\]", changelog)
+    roadmap = (site / "home/content/docs/road-to-bones/index.md").read_text()
+    assert re.search(r"<!-- LIVING_BUILDLOG_START -->\n\* `v0\.10\.1` - \(\d{4}-\d{2}-\d{2} \d{2}:\d{2}\) - Test patch\n\* `v0\.10\.0`", roadmap)
+
+    invoke(site, "bump", "--minor", "-m", "Test minor")
+    assert (site / "bones/config/version").read_text() == "0.11.0\n"
+    assert (site / "CHANGELOG.md").read_text().startswith("## [0.11.0] - ")
+    assert "* `v0.11.0`" in (site / "home/content/docs/road-to-bones/index.md").read_text()
+
+    invoke(site, "bump", "--major", "-m", "Test major")
+    assert (site / "bones/config/version").read_text() == "1.0.0\n"
+    invoke(site, "bump", "--to", "2.3.4", "-m", "Explicit")
+    assert (site / "bones/config/version").read_text() == "2.3.4\n"
+    invoke(site, "bump", "--patch", "Positional", "message")
+    assert (site / "bones/config/version").read_text() == "2.3.5\n"
+    assert "- Positional message" in (site / "CHANGELOG.md").read_text()
+
+    leading = bump_site(root, "bump-leading")
+    (leading / "bones/config/version").write_text(" v0.10.0 \n")
+    invoke(leading, "bump", "--patch", "-m", "Leading v")
+    assert (leading / "bones/config/version").read_text() == "0.10.1\n"
+
+    invalid = bump_site(root, "bump-invalid")
+    cases = [
+        (("bump", "--patch"), "No update message"),
+        (("bump", "-m", "msg"), "Specify exactly one"),
+        (("bump", "--patch", "--minor", "-m", "msg"), "Specify exactly one"),
+        (("bump", "--to", "1.2", "-m", "msg"), "--to requires a semver-style version"),
+        (("bump", "--to", "1.2.3-beta", "-m", "msg"), "--to requires a semver-style version"),
+        (("bump", "--to", "v1.2.3", "-m", "msg"), "--to requires a semver-style version"),
+        (("bump", "--to", "0.10.0", "-m", "msg"), "equals current version"),
+        (("bump", "--bogus", "-m", "msg"), "Unknown flag"),
+        (("bump", "--to"), "--to requires an argument"),
+        (("bump", "--patch", "-m"), "--message requires an argument"),
+        (("bump", "--patch", "-m", "Commit", "--commit"), "--commit is not supported"),
+    ]
+    for args, needle in cases:
+        before = snapshot(invalid)
+        result = invoke(invalid, *args, expected=1)
+        assert needle in result.stderr, (args, result.stderr)
+        assert snapshot(invalid) == before, args
+
+    bad_version = bump_site(root, "bump-bad-version")
+    (bad_version / "bones/config/version").write_text("not-semver\n")
+    before = snapshot(bad_version)
+    result = invoke(bad_version, "bump", "--patch", "-m", "Bad", expected=1)
+    assert "Canonical version file" in result.stderr
+    assert snapshot(bad_version) == before
+    (bad_version / "bones/config/version").unlink()
+    before = snapshot(bad_version)
+    result = invoke(bad_version, "bump", "--patch", "-m", "Missing", expected=1)
+    assert "Canonical version file" in result.stderr
+    assert snapshot(bad_version) == before
+
+    no_anchor = bump_site(root, "bump-no-anchor")
+    roadmap_path = no_anchor / "home/content/docs/road-to-bones/index.md"
+    roadmap_path.write_text(roadmap_path.read_text().replace("<!-- LIVING_BUILDLOG_START -->", "<!-- NOPE -->"))
+    before = snapshot(no_anchor)
+    result = invoke(no_anchor, "bump", "--patch", "-m", "No anchor", expected=1)
+    assert "Living Buildlog anchor" in result.stderr
+    assert snapshot(no_anchor) == before
+
+    no_header = bump_site(root, "bump-no-header")
+    changelog_path = no_header / "CHANGELOG.md"
+    changelog_path.write_text("# Changelog\n")
+    before = snapshot(no_header)
+    result = invoke(no_header, "bump", "--patch", "-m", "No header", expected=1)
+    assert "CHANGELOG release header" in result.stderr
+    assert snapshot(no_header) == before
+
+    missing = bump_site(root, "bump-missing")
+    (missing / "home/content/docs/road-to-bones/index.md").unlink()
+    (missing / "CHANGELOG.md").unlink()
+    result = invoke(missing, "bump", "--patch", "-m", "No files")
+    assert (missing / "bones/config/version").read_text() == "0.10.1\n"
+    assert not (missing / "CHANGELOG.md").exists()
+    assert not (missing / "home/content/docs/road-to-bones/index.md").exists()
+    assert "Roadmap file not found" in result.stderr and "CHANGELOG.md not found" in result.stderr
+
+    for style, content in [("busy", "home/content"), ("sterile", "src/content")]:
+        other = bump_site(root, f"bump-native-{style}", style)
+        invoke(other, "bump", "--patch", "-m", "Layout")
+        assert (other / "bones/config/version").read_text() == "0.10.1\n"
+        assert "* `v0.10.1`" in (other / f"{content}/docs/road-to-bones/index.md").read_text()
+        assert (other / "CHANGELOG.md").read_text().startswith("## [0.10.1] - ")
+    print("bump fixture passed")
+
+
+def convert_layout(site, style):
+    if style == "busy":
+        (site / "home/assets").rename(site / "assets")
+        (site / "bones/templates").rename(site / "templates")
+        with open(site / "bones/config/rotkeeper.yaml", "a") as handle:
+            handle.write("\nlayout_style: busy\n")
+    elif style == "sterile":
+        (site / "src").mkdir()
+        (site / "home/assets").rename(site / "src/assets")
+        (site / "config").mkdir()
+        (site / "bones/templates").rename(site / "config/templates")
+        (site / "home/content").rename(site / "src/content")
+        with open(site / "bones/config/rotkeeper.yaml", "a") as handle:
+            handle.write("\nlayout_style: sterile\n")
+
+
+def add_release_fixture(site, output_rel, content_rel, assets_rel):
+    write_fixture_file(site / "rotatui.sh", "#!/usr/bin/env bash\necho ui\n", 0o644)
+    write_fixture_file(site / "docs/guide.md", "# Guide\n")
+    write_fixture_file(site / "scripts/setup.sh", "#!/usr/bin/env bash\necho setup\n", 0o755)
+    write_fixture_file(site / "bones/asset-manifest.yaml", "# assets: []\n")
+    write_fixture_file(site / "bones/meta/index.soul.md", "---\ntitle: Soul\n---\n")
+    write_fixture_file(site / f"{assets_rel}/a.txt", "alpha", 0o640)
+    write_fixture_file(site / f"{output_rel}/leak.html", "leak\n")
+    write_fixture_file(site / "bones/logs/run.log", "log\n")
+    write_fixture_file(site / "bones/tmp/stage/x", "tmp\n")
+    write_fixture_file(site / "bones/archive/old.tar.gz", b"old")
+    write_fixture_file(site / "bones/reports/r.md", "report\n")
+    write_fixture_file(site / "bones/book-reports/b.md", "book\n")
+    write_fixture_file(site / f"{content_rel}/messages/m.md", "message\n")
+    write_fixture_file(site / ".git/config", "[core]\n")
+    write_fixture_file(site / ".github/workflow.yml", "name: ci\n")
+    write_fixture_file(site / ".vscode/settings.json", "{}\n")
+    write_fixture_file(site / ".freebuff/x", "x\n")
+    write_fixture_file(site / f"{assets_rel}/.DS_Store", b"junk")
+    write_fixture_file(site / f"{content_rel}/notes_temp.md", "temp\n")
+
+
+def pack_differential_fixture(root):
+    oracle, native = root / "pack-diff-oracle", root / "pack-diff-native"
+    for site in (oracle, native):
+        export(site)
+        write_fixture_file(site / "output/index.html", "<h1>Home</h1>\n", 0o640)
+        write_fixture_file(site / "output/sub/page.html", "<h1>Sub</h1>\n", 0o755)
+        write_fixture_file(site / "output/empty.bin", b"")
+        write_fixture_file(site / "output/nested/blob.bin", bytes(range(256)) * 3)
+        write_fixture_file(site / "home/content/note_temp.md", "temp\n")
+    ro = ref_run(oracle, "pack")
+    rn = invoke(native, "pack")
+    assert ro.returncode == rn.returncode == 0, (ro.stdout, ro.stderr, rn.stderr)
+    ot = sorted(p for p in (oracle / "bones/archive").glob("tomb-*.tar.gz") if not p.name.startswith("tomb-content-"))[0]
+    nt = sorted(p for p in (native / "bones/archive").glob("tomb-*.tar.gz") if not p.name.startswith("tomb-content-"))[0]
+    lo, ln = tar_logical(ot), tar_logical(nt)
+    assert sorted(lo) == sorted(ln)
+    for key in lo:
+        if key == "metadata.json":
+            continue
+        assert lo[key] == ln[key], key
+    mo, mn = tar_metadata(ot), tar_metadata(nt)
+    for field in ["mode", "file_count", "payload_sha256_scope"]:
+        assert mo[field] == mn[field], field
+    assert re.fullmatch(r"tomb-\d{4}-\d{2}-\d{2}_\d{6}-\d{4}\.tar", mo["name"])
+    assert re.fullmatch(r"tomb-\d{4}-\d{2}-\d{2}_\d{6}-\d{4}\.tar", mn["name"])
+    assert mo["payload_sha256"] == tar_payload_sha(ot)
+    assert mn["payload_sha256"] == tar_payload_sha(nt)
+    om = (oracle / "bones/manifest.txt").read_text().splitlines()
+    nm = (native / "bones/manifest.txt").read_text().splitlines()
+    assert len(om) == len(nm) == 2
+    for lines, tomb in [(om, ot), (nm, nt)]:
+        assert lines[0] == f"bones/archive/{tomb.name}  {hashlib.sha256(tomb.read_bytes()).hexdigest()}"
+        assert re.fullmatch(r"bones/archive/tomb-export-\d{4}-\d{2}-\d{2}_\d{6}-\d{4}\.json", lines[1])
+    oe = json.loads((oracle / "bones/archive" / om[1].split("/")[-1]).read_text())
+    ne = json.loads((native / "bones/archive" / nm[1].split("/")[-1]).read_text())
+    omap = {e["relative_path"]: e for e in oe}
+    nmap = {e["relative_path"]: e for e in ne}
+    assert sorted(omap) == sorted(nmap)
+    for key in omap:
+        a, b = dict(omap[key]), dict(nmap[key])
+        a["absolute_path"] = normalize_root(a["absolute_path"], oracle)
+        b["absolute_path"] = normalize_root(b["absolute_path"], native)
+        assert a == b, key
+
+    ro = ref_run(oracle, "pack", "--content")
+    rn = invoke(native, "pack", "--content")
+    assert ro.returncode == rn.returncode == 0
+    oc = sorted((oracle / "bones/archive").glob("tomb-content-*.tar.gz"))[-1]
+    nc = sorted((native / "bones/archive").glob("tomb-content-*.tar.gz"))[-1]
+    lo, ln = tar_logical(oc), tar_logical(nc)
+    assert sorted(lo) == sorted(ln)
+    for key in lo:
+        assert lo[key] == ln[key], key
+    assert "home/content/help/" not in lo and "home/content/note_temp.md" not in lo
+    assert tar_metadata(oc) is None and tar_metadata(nc) is None
+
+    ro = ref_run(oracle, "pack", "--self")
+    rn = invoke(native, "pack", "--self")
+    assert ro.returncode == rn.returncode == 0
+    os_ = sorted((oracle / "bones/archive").glob("tombkit-*.tar.gz"))[-1]
+    ns_ = sorted((native / "bones/archive").glob("tombkit-*.tar.gz"))[-1]
+    lo, ln = tar_logical(os_), tar_logical(ns_)
+    ref_logs = {k for k in lo if k == "bones/logs/" or k.startswith("bones/logs/")}
+    nat_logs = {k for k in ln if k == "bones/logs/" or k.startswith("bones/logs/")}
+    assert ref_logs and not nat_logs
+    lo_filtered = {k: v for k, v in lo.items() if k not in ref_logs and k not in ("metadata.json", "bones/manifest.txt")}
+    ln_filtered = {k: v for k, v in ln.items() if k not in nat_logs and k not in ("metadata.json", "bones/manifest.txt")}
+    assert sorted(lo_filtered) == sorted(ln_filtered)
+    for key in lo_filtered:
+        assert lo_filtered[key] == ln_filtered[key], key
+    for tomb in (os_, ns_):
+        meta = tar_metadata(tomb)
+        assert meta["mode"] == "self"
+        assert meta["payload_sha256"] == tar_payload_sha(tomb)
+        assert meta["file_count"] == len(tar_logical(tomb)) - 1
+
+    def payload_snapshot(site):
+        return {k: v for k, v in snapshot(site).items() if not k.startswith("bones/logs/")}
+    for site in (oracle, native):
+        before = payload_snapshot(site)
+        result = ref_run(site, "pack", "--dry-run") if site is oracle else invoke(site, "pack", "--dry-run")
+        assert result.returncode == 0
+        assert payload_snapshot(site) == before
+    print("pack differential fixture passed")
+
+
+def release_differential_fixture(root):
+    oracle, native = root / "release-diff-oracle", root / "release-diff-native"
+    for site in (oracle, native):
+        export(site)
+        add_release_fixture(site, "output", "home/content", "home/assets")
+    ro = ref_run(oracle, "release", "0.11.0")
+    rn = invoke(native, "release", "0.11.0")
+    assert ro.returncode == rn.returncode == 0, (ro.stdout, ro.stderr, rn.stderr)
+    oz = oracle / "bones/archive/releases/rotkeeper-0.11.0.zip"
+    nz = native / "bones/archive/releases/rotkeeper-0.11.0.zip"
+    lo, ln = zip_logical(oz), zip_logical(nz)
+    assert sorted(lo) == sorted(ln)
+    for key in lo:
+        assert lo[key] == ln[key], key
+    for excluded in ["rotkeeper/output/", "rotkeeper/bones/logs/", "rotkeeper/bones/tmp/",
+                     "rotkeeper/bones/archive/", "rotkeeper/bones/reports/",
+                     "rotkeeper/bones/book-reports/", "rotkeeper/home/content/messages/",
+                     "rotkeeper/.git/", "rotkeeper/.github/", "rotkeeper/.vscode/",
+                     "rotkeeper/.freebuff/", "rotkeeper/home/assets/.DS_Store",
+                     "rotkeeper/home/content/notes_temp.md"]:
+        assert excluded not in lo, excluded
+
+    def payload_snapshot(site):
+        return {k: v for k, v in snapshot(site).items() if not k.startswith("bones/logs/")}
+    for site in (oracle, native):
+        before = payload_snapshot(site)
+        result = ref_run(site, "release", "0.11.0", "--dry-run") if site is oracle else invoke(site, "release", "0.11.0", "--dry-run")
+        assert result.returncode == 0
+        assert payload_snapshot(site) == before
+
+    for bad in ["../evil", "1.2/../../x"]:
+        ro = ref_run(oracle, "release", bad)
+        rn = invoke(native, "release", bad, expected=1)
+        assert ro.returncode != 0 and rn.returncode == 1
+        assert not (oracle / "bones/archive/releases" / f"rotkeeper-{bad}.zip").exists()
+
+    rc_utils = "bones/scripts/rc-utils.sh"
+    for site in (oracle, native):
+        (site / rc_utils).rename(site / f"{rc_utils}.bak")
+    ro = ref_run(oracle, "release", "0.12.0")
+    rn = invoke(native, "release", "0.12.0", expected=1)
+    assert ro.returncode != 0 and rn.returncode == 1
+    assert not (oracle / "bones/archive/releases/rotkeeper-0.12.0.zip").exists()
+    assert not (native / "bones/archive/releases/rotkeeper-0.12.0.zip").exists()
+    for site in (oracle, native):
+        (site / f"{rc_utils}.bak").rename(site / rc_utils)
+
+    for rel in ["bones/secret.pem", "home/content/.env"]:
+        for site in (oracle, native):
+            write_fixture_file(site / rel, "secret\n")
+        ro = ref_run(oracle, "release", "0.12.0")
+        rn = invoke(native, "release", "0.12.0", expected=1)
+        assert ro.returncode != 0 and rn.returncode == 1
+        assert not (oracle / "bones/archive/releases/rotkeeper-0.12.0.zip").exists()
+        assert not (native / "bones/archive/releases/rotkeeper-0.12.0.zip").exists()
+        for site in (oracle, native):
+            (site / rel).unlink()
+
+    for site in (oracle, native):
+        write_fixture_file(site / "unexpected.txt", "x\n")
+    ro = ref_run(oracle, "release", "0.12.0")
+    rn = invoke(native, "release", "0.12.0", expected=1)
+    assert ro.returncode != 0 and rn.returncode == 1
+    assert not (oracle / "bones/archive/releases/rotkeeper-0.12.0.zip").exists()
+    assert not (native / "bones/archive/releases/rotkeeper-0.12.0.zip").exists()
+    for site in (oracle, native):
+        (site / "unexpected.txt").unlink()
+
+    for style, output_rel, content_rel, assets_rel in [
+        ("busy", "output", "home/content", "assets"),
+        ("sterile", "dist", "src/content", "src/assets"),
+    ]:
+        o2, n2 = root / f"release-diff-{style}-oracle", root / f"release-diff-{style}-native"
+        for site in (o2, n2):
+            export(site)
+            convert_layout(site, style)
+            add_release_fixture(site, output_rel, content_rel, assets_rel)
+        ro = ref_run(o2, "release", "0.11.0")
+        rn = invoke(n2, "release", "0.11.0")
+        assert ro.returncode == rn.returncode == 0, (style, ro.stdout, ro.stderr, rn.stderr)
+        lo = zip_logical(o2 / "bones/archive/releases/rotkeeper-0.11.0.zip")
+        ln = zip_logical(n2 / "bones/archive/releases/rotkeeper-0.11.0.zip")
+        assert sorted(lo) == sorted(ln), style
+        for key in lo:
+            assert lo[key] == ln[key], (style, key)
+        assert f"rotkeeper/{output_rel}/" not in lo
+        assert f"rotkeeper/{content_rel}/messages/" not in lo
+    print("release differential fixture passed")
+
+
+def bump_differential_fixture(root):
+    oracle, native = root / "bump-diff-oracle", root / "bump-diff-native"
+    for site in (oracle, native):
+        export(site)
+
+    def compare_files(label, content_rel="home/content"):
+        for rel in ["bones/config/version", "CHANGELOG.md", f"{content_rel}/docs/road-to-bones/index.md"]:
+            a = normalize_bump_text((oracle / rel).read_text())
+            b = normalize_bump_text((native / rel).read_text())
+            assert a == b, (label, rel, a, b)
+
+    for args in [
+        ("bump", "--patch", "-m", "Test patch"),
+        ("bump", "--minor", "-m", "Test minor"),
+        ("bump", "--major", "-m", "Test major"),
+        ("bump", "--to", "2.3.4", "-m", "Explicit"),
+    ]:
+        ro = ref_run(oracle, *args)
+        rn = invoke(native, *args)
+        assert ro.returncode == rn.returncode == 0, (args, ro.stdout, ro.stderr, rn.stderr)
+        compare_files(args)
+
+    def payload_snapshot(site):
+        return {k: v for k, v in snapshot(site).items() if not k.startswith("bones/logs/")}
+    for site in (oracle, native):
+        before = payload_snapshot(site)
+        result = ref_run(site, "bump", "--patch", "-m", "Dry", "--dry-run") if site is oracle else invoke(site, "bump", "--patch", "-m", "Dry", "--dry-run")
+        assert result.returncode == 0
+        assert payload_snapshot(site) == before
+        assert "Would inject into roadmap" in result.stdout
+        assert "Would prepend to CHANGELOG.md" in result.stdout
+        assert "Would write" in result.stdout
+        assert "Would commit changes with message: bump:" in result.stdout
+
+    io, in_ = root / "bump-diff-invalid-oracle", root / "bump-diff-invalid-native"
+    for site in (io, in_):
+        export(site)
+    invalid_cases = [
+        (("bump", "--patch"), "No update message"),
+        (("bump", "-m", "msg"), "Specify exactly one"),
+        (("bump", "--patch", "--minor", "-m", "msg"), "Specify exactly one"),
+        (("bump", "--to", "1.2", "-m", "msg"), "--to requires a semver-style version"),
+        (("bump", "--to", "1.2.3-beta", "-m", "msg"), "--to requires a semver-style version"),
+        (("bump", "--to", "0.10.0", "-m", "msg"), "equals current version"),
+        (("bump", "--bogus", "-m", "msg"), "Unknown flag"),
+        (("bump", "--to"), "--to requires an argument"),
+        (("bump", "--patch", "-m"), "--message requires an argument"),
+    ]
+    for args, needle in invalid_cases:
+        before = payload_snapshot(io)
+        ro = ref_run(io, *args)
+        rn = invoke(in_, *args, expected=1)
+        assert ro.returncode != 0 and rn.returncode == 1, args
+        assert needle in rn.stderr, (args, rn.stderr)
+        assert payload_snapshot(io) == before, args
+        assert payload_snapshot(in_) == before, args
+
+    for label, mutate, args, needle in [
+        ("no anchor", lambda s: (s / "home/content/docs/road-to-bones/index.md").write_text(
+            (s / "home/content/docs/road-to-bones/index.md").read_text().replace("<!-- LIVING_BUILDLOG_START -->", "<!-- NOPE -->")),
+         ("bump", "--patch", "-m", "No anchor"), "Living Buildlog anchor"),
+        ("no header", lambda s: (s / "CHANGELOG.md").write_text("# Changelog\n"),
+         ("bump", "--patch", "-m", "No header"), "CHANGELOG release header"),
+        ("bad current", lambda s: (s / "bones/config/version").write_text("not-semver\n"),
+         ("bump", "--patch", "-m", "Bad"), "Canonical version file"),
+    ]:
+        o2, n2 = root / f"bump-diff-{label.replace(' ', '-')}-oracle", root / f"bump-diff-{label.replace(' ', '-')}-native"
+        for site in (o2, n2):
+            export(site)
+            mutate(site)
+        before_o, before_n = payload_snapshot(o2), payload_snapshot(n2)
+        ro = ref_run(o2, *args)
+        rn = invoke(n2, *args, expected=1)
+        assert ro.returncode != 0 and rn.returncode == 1, label
+        assert needle in rn.stderr, (label, rn.stderr)
+        assert payload_snapshot(o2) == before_o, label
+        assert payload_snapshot(n2) == before_n, label
+
+    mo, mn = root / "bump-diff-missing-oracle", root / "bump-diff-missing-native"
+    for site in (mo, mn):
+        export(site)
+        (site / "home/content/docs/road-to-bones/index.md").unlink()
+        (site / "CHANGELOG.md").unlink()
+    ro = ref_run(mo, "bump", "--patch", "-m", "Missing")
+    rn = invoke(mn, "bump", "--patch", "-m", "Missing")
+    assert ro.returncode == rn.returncode == 0
+    assert (mo / "bones/config/version").read_text() == (mn / "bones/config/version").read_text() == "0.10.1\n"
+    assert not (mo / "CHANGELOG.md").exists() and not (mn / "CHANGELOG.md").exists()
+    assert not (mo / "home/content/docs/road-to-bones/index.md").exists()
+    assert not (mn / "home/content/docs/road-to-bones/index.md").exists()
+
+    for style, content_rel in [("busy", "home/content"), ("sterile", "src/content")]:
+        o2, n2 = root / f"bump-diff-{style}-oracle", root / f"bump-diff-{style}-native"
+        for site in (o2, n2):
+            export(site)
+            convert_layout(site, style)
+        ro = ref_run(o2, "bump", "--patch", "-m", "Layout")
+        rn = invoke(n2, "bump", "--patch", "-m", "Layout")
+        assert ro.returncode == rn.returncode == 0, style
+        for rel in ["bones/config/version", "CHANGELOG.md", f"{content_rel}/docs/road-to-bones/index.md"]:
+            a = normalize_bump_text((o2 / rel).read_text())
+            b = normalize_bump_text((n2 / rel).read_text())
+            assert a == b, (style, rel, a, b)
+    print("bump differential fixture passed")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="rotkeeper-blood-") as temp:
         layouts(Path(temp))
@@ -2287,6 +3128,9 @@ if __name__ == "__main__":
         status_fixture(Path(temp))
         markdown_fixture(Path(temp), os.getenv("DIFFERENTIAL") == "1")
         links_a11y_fixture(Path(temp))
+        pack_fixture(Path(temp))
+        release_fixture(Path(temp))
+        bump_fixture(Path(temp))
         if os.getenv("DIFFERENTIAL") == "1":
             differential(Path(temp))
             assets_layouts(Path(temp))
@@ -2295,3 +3139,6 @@ if __name__ == "__main__":
             template_differential_fixture(Path(temp))
             status_differential_fixture(Path(temp))
             links_a11y_differential_fixture(Path(temp))
+            pack_differential_fixture(Path(temp))
+            release_differential_fixture(Path(temp))
+            bump_differential_fixture(Path(temp))

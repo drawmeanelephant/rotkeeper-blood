@@ -15,6 +15,9 @@ priv fn top_help(version: str) -> str {
     out.push("  status      Display environment health status reports\n")
     out.push("  render      Convert Markdown content into HTML with the native renderer\n")
     out.push("  assets      Mirror assets and generate a checksum manifest\n")
+    out.push("  pack        Archive output, content or the full system into tar.gz tombs\n")
+    out.push("  release     Package the canonical framework distribution zip\n")
+    out.push("  bump        Record a microrelease update and synchronize version markers\n")
     out.push("  links       Audit rendered HTML links and local asset references\n")
     out.push("  a11y        Audit theme accessibility: contrast, focus states, legibility\n\n")
     out.push("Examples:\n")
@@ -22,6 +25,9 @@ priv fn top_help(version: str) -> str {
     out.push("  rotkeeper-blood status --short\n")
     out.push("  rotkeeper-blood render --dry-run\n")
     out.push("  rotkeeper-blood assets\n")
+    out.push("  rotkeeper-blood pack --dry-run\n")
+    out.push("  rotkeeper-blood release 0.11.0 --dry-run\n")
+    out.push("  rotkeeper-blood bump --patch -m \"Fix wrap bug\"\n")
     out.push("  rotkeeper-blood links --verbose\n")
     out.push("  rotkeeper-blood a11y --json\n\n")
     out.push("Exit codes:\n  0    Success\n  1    Unknown command or ritual failure\n")
@@ -98,6 +104,65 @@ priv fn assets_help(version: str) -> str {
     out
 }
 
+priv fn pack_help(version: str) -> str {
+    let out = "rotkeeper-blood pack — Ritual Compression Packager (v$version)\n\n"
+    out.push("Usage:\n  rotkeeper-blood pack [options]\n\n")
+    out.push("Description:\n  Archives rendered output into a unique versioned tar.gz tomb.\n  Default mode packs output/; --self bundles the whole system;\n  --content preserves source content only.\n\n")
+    out.push("Options:\n")
+    out.push("  --self           Archive the full Rotkeeper system (rotkeeper.sh, bones/, home/, output/)\n")
+    out.push("  --content        Archive only the home/content directory to preserve source files\n")
+    out.push("  --dry-run        Preview actions without writing files\n")
+    out.push("  --verbose        Enable detailed debug logging\n")
+    out.push("  --help, -h       Show this help message and exit\n")
+    out.push("  --version, -v    Show script version and quit\n\n")
+    out.push("Examples:\n")
+    out.push("  rotkeeper-blood pack                    # Archive rendered output into a tomb\n")
+    out.push("  rotkeeper-blood pack --self             # Full-system bundle\n")
+    out.push("  rotkeeper-blood pack --content --dry-run\n\n")
+    out.push("Exit codes:\n  0    Success\n  1    Packaging or archive-validation failure\n")
+    out
+}
+
+priv fn release_help(version: str) -> str {
+    let out = "rotkeeper-blood release — Package the canonical single-tier framework distribution (v$version)\n\n"
+    out.push("Usage:\n  rotkeeper-blood release <VERSION> [options]\n\n")
+    out.push("Description:\n  Builds bones/archive/releases/rotkeeper-<VERSION>.zip from a staged tree that must\n  match an explicit root-entry allowlist, contain the framework spine,\n  and carry a generated manifest.\n\n")
+    out.push("Arguments:\n  VERSION        Version label for the distribution name (e.g. 0.8.0)\n\n")
+    out.push("Options:\n")
+    out.push("  --dry-run      Preview the release without writing archives\n")
+    out.push("  --verbose      Detailed output\n")
+    out.push("  --help, -h     Show help\n")
+    out.push("  --version, -v  Show version and quit\n\n")
+    out.push("Examples:\n")
+    out.push("  rotkeeper-blood release 0.8.0              # Package the distribution\n")
+    out.push("  rotkeeper-blood release 0.8.0 --dry-run    # Preview without writing\n\n")
+    out.push("Exit codes:\n  0    Success\n  1    Invalid usage or packaging failure\n")
+    out
+}
+
+priv fn bump_help(version: str) -> str {
+    let out = "rotkeeper-blood bump — Explicit semver version bump (v$version)\n\n"
+    out.push("Usage:\n  rotkeeper-blood bump [--major|--minor|--patch|--to X.Y.Z] -m MESSAGE [options]\n\n")
+    out.push("Description:\n  Records a microrelease update: writes the version marker and\n  synchronizes CHANGELOG.md and the roadmap. Exactly one of --major,\n  --minor, --patch, or --to is required.\n\n")
+    out.push("Options:\n")
+    out.push("  --major            Bump major segment: 0.5.1 -> 1.0.0\n")
+    out.push("  --minor            Bump minor segment: 0.5.1 -> 0.6.0\n")
+    out.push("  --patch            Bump patch segment: 0.5.1 -> 0.5.2\n")
+    out.push("  --to VERSION       Set an explicit semver-style version (X.Y.Z)\n")
+    out.push("  --message, -m MSG  Update message recorded in CHANGELOG.md and the roadmap\n")
+    out.push("  --commit           Unsupported pending the upstream pkg/git write API\n")
+    out.push("  --dry-run          Preview changes without saving\n")
+    out.push("  --verbose          Detailed output\n")
+    out.push("  --help, -h         Show help\n")
+    out.push("  --version, -v      Show version and quit\n\n")
+    out.push("Examples:\n")
+    out.push("  rotkeeper-blood bump --patch -m \"Fix wrap bug\"                 # Patch bump\n")
+    out.push("  rotkeeper-blood bump --to 0.8.0 -m \"UX pass\"                  # Explicit version\n")
+    out.push("  rotkeeper-blood bump --minor -m \"...\" --dry-run                # Preview only\n\n")
+    out.push("Exit codes:\n  0    Success\n  1    Invalid input or bump failure\n")
+    out
+}
+
 priv fn links_help(version: str) -> str {
     let out = "rotkeeper-blood links — Audit rendered HTML links and local asset references (v$version)\n\n"
     out.push("Usage:\n  rotkeeper-blood links [options]\n\n")
@@ -143,6 +208,9 @@ priv fn command_help(cmd: str, version: str) -> str {
     if cmd == "preflight" { return preflight_help(version) }
     if cmd == "render" { return render_help(version) }
     if cmd == "assets" { return assets_help(version) }
+    if cmd == "pack" { return pack_help(version) }
+    if cmd == "release" { return release_help(version) }
+    if cmd == "bump" { return bump_help(version) }
     if cmd == "links" { return links_help(version) }
     if cmd == "a11y" { return a11y_help(version) }
     top_help(version)
@@ -182,8 +250,8 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sy
     if cmd == "reseed" {
         return Outcome { text: "ERROR: The 'reseed' command has been permanently removed. Rotkeeper initialization is now non-destructive and layout-driven.\n", code: 1 }
     }
-    if cmd != "status" && cmd != "preflight" && cmd != "render" && cmd != "assets" && cmd != "links" && cmd != "a11y" {
-        if cmd == "init" || cmd == "new" || cmd == "pack" || cmd == "release" || cmd == "bump" || cmd == "test" || cmd == "smoke" || cmd == "scan" || cmd == "autopsy" || cmd == "glue" || cmd == "showcase" || cmd == "dip" || cmd == "book" {
+    if cmd != "status" && cmd != "preflight" && cmd != "render" && cmd != "assets" && cmd != "pack" && cmd != "release" && cmd != "bump" && cmd != "links" && cmd != "a11y" {
+        if cmd == "init" || cmd == "new" || cmd == "test" || cmd == "smoke" || cmd == "scan" || cmd == "autopsy" || cmd == "glue" || cmd == "showcase" || cmd == "dip" || cmd == "book" {
             fail error("The '$cmd' command is not implemented in rotkeeper-blood yet.")
         }
         fail error("Unknown command: $cmd\n       Run: rotkeeper-blood help  (lists all commands)")
@@ -202,6 +270,13 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sy
         let s = load_site(root, false, false, false)?
         if cmd == "links" { return links_command(s, args)? }
         return a11y_command(s, args)?
+    }
+    if cmd == "pack" || cmd == "release" || cmd == "bump" {
+        let root = discover()?
+        let s = load_site(root, false, false, false)?
+        if cmd == "pack" { return Outcome { text: pack_command(s, args)?, code: 0 } }
+        if cmd == "release" { return Outcome { text: release_command(s, args)?, code: 0 } }
+        return Outcome { text: bump_command(s, args)?, code: 0 }
     }
     let dry = false
     let verbose = false

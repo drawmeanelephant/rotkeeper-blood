@@ -1,0 +1,273 @@
+namespace rk
+
+priv struct ReleaseItem {
+    priv rel: str,
+    priv kind: std.sys.FileKind,
+    priv mode: u32,
+    priv size: u64,
+}
+
+priv fn release_version_ok(version: str) -> bool {
+    if version == "" { return false }
+    for i in 0..version.len() {
+        let c = version.byte(i)
+        if c == '/' || c == '\\' || c < 32 || c == 127 { return false }
+    }
+    true
+}
+
+priv fn release_excluded(rel: str, l: Layout) -> bool {
+    if rel == "" { return false }
+    for part in rel.split("/") {
+        if part == ".git" || part == ".github" || part == ".vscode" || part == ".freebuff" { return true }
+    }
+    let dirs: Vec<str> = [
+        l.output.clone(),
+        "bones/logs",
+        "bones/tmp",
+        "bones/archive",
+        "bones/reports",
+        "bones/book-reports",
+        "${l.content}/messages",
+    ]
+    for dir in dirs {
+        if rel == dir || rel.starts_with("$dir/") { return true }
+        if rel.ends_with("/$dir") || rel.contains("/$dir/") { return true }
+    }
+    let base = pack_basename(rel)
+    if base == ".DS_Store" || base.ends_with("_temp.md") { return true }
+    false
+}
+
+priv fn release_walk(root: str, l: Layout) -> Vec<ReleaseItem> needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let items: Vec<ReleaseItem> = []
+    let st = std.sys.Fs.stat(root)?
+    if st.kind != .Dir { fail error("expected directory: $root") }
+    items.push(ReleaseItem { rel: "", kind: .Dir, mode: st.mode.to_u32() & 0o7777u32, size: 0 })
+    let pending: Vec<str> = [""]
+    while !pending.is_empty() {
+        let prefix = pending.pop() ?? ""
+        for f in std.sys.Fs.list("$root/$prefix")? {
+            let name = if prefix == "" { f.name.clone() } else { "$prefix${f.name}" }
+            if !relative(name) { fail error("unsafe filename in $root") }
+            if release_excluded(name, l) { continue }
+            let full = "$root/$name"
+            let child = std.sys.Fs.stat(full)?
+            if child.kind == .Dir {
+                items.push(ReleaseItem { rel: name.clone(), kind: .Dir, mode: child.mode.to_u32() & 0o7777u32, size: 0 })
+                pending.push("$name/")
+            } else if child.kind == .File {
+                items.push(ReleaseItem { rel: name.clone(), kind: .File, mode: child.mode.to_u32() & 0o7777u32, size: child.len })
+            } else {
+                fail error("refusing link or special file: $full")
+            }
+        }
+    }
+    items.sort_by(|a: ReleaseItem, b: ReleaseItem| -> std.Ordering { std.text.cmp(a.rel, b.rel) })
+    items
+}
+
+priv fn release_required() -> Vec<str> {
+    let req: Vec<str> = [
+        "rotkeeper/rotkeeper.sh",
+        "rotkeeper/bones/config/rotkeeper.yaml",
+        "rotkeeper/bones/config/version",
+        "rotkeeper/bones/config/release-manifest.txt",
+        "rotkeeper/bones/scripts/rc-utils.sh",
+    ]
+    req
+}
+
+priv fn release_allowed_root() -> Vec<str> {
+    let allowed: Vec<str> = [
+        "rotkeeper.sh", "rotatui.sh", "bones", "home", "docs", "scripts", "templates", "assets", "src", "config",
+        "AGENTS.md", "CHANGELOG.md", "CONTRIBUTING.md", "CREDITS.md", "GEMINI.md", "README.md",
+        ".agentignore", ".blessed", ".editorconfig", ".gitattributes", ".gitignore", ".shellcheckrc",
+    ]
+    allowed
+}
+
+priv fn release_forbidden_prefixes(l: Layout) -> Vec<str> {
+    let prefixes: Vec<str> = [
+        "rotkeeper/.git/",
+        "rotkeeper/${l.output}/",
+        "rotkeeper/bones/logs/",
+        "rotkeeper/bones/tmp/",
+        "rotkeeper/bones/archive/",
+        "rotkeeper/bones/reports/",
+        "rotkeeper/bones/book-reports/",
+        "rotkeeper/${l.content}/messages/",
+    ]
+    prefixes
+}
+
+priv fn release_forbidden_artifact(path: str) -> bool {
+    let base = pack_basename(path)
+    if base == ".DS_Store" || base == ".env" || base == "id_rsa" || base == ".npmrc" { return true }
+    if base.starts_with(".env.") { return true }
+    if base.ends_with("~") || base.ends_with("_temp.md") { return true }
+    if base.ends_with(".pem") || base.ends_with(".key") || base.ends_with(".p12") || base.ends_with(".pyc") { return true }
+    false
+}
+
+priv fn release_verify_paths(paths: Vec<str>, l: Layout) -> Option<str> {
+    let set: Set<str> = Set.new()
+    for p in paths { let _ = set.insert(p.clone()) }
+    for req in release_required() {
+        if !set.contains(req) { return .Some("Required framework entry missing from release archive: $req") }
+    }
+    let allowed = release_allowed_root()
+    let forbidden = release_forbidden_prefixes(l)
+    for p in paths {
+        if !p.starts_with("rotkeeper/") { return .Some("Unexpected archive entry outside the framework root: $p") }
+        let rest = p[10..p.len()].clone()
+        let slash = rest.find("/") ?? rest.len()
+        let top = rest[0..slash].clone()
+        if top != "" {
+            if !allowed.contains(top) { return .Some("Unexpected root-level entry in release archive: $p") }
+        }
+        for prefix in forbidden {
+            if p.starts_with(prefix) { return .Some("Forbidden path included in release archive: $p") }
+        }
+        if release_forbidden_artifact(p) { return .Some("Forbidden artifact included in release archive: $p") }
+    }
+    .None
+}
+
+priv fn release_manifest_text(version: str, files: Vec<str>) -> str {
+    let n = ""
+    n.push_u64(files.len())
+    let out = "Rotkeeper framework distribution manifest\n"
+    out.push("version: $version\n")
+    out.push("model: framework distribution (dispatcher, bones system, templates, configuration, project docs)\n")
+    out.push("ruleset: release allowlist v1 (explicit root entries, required spine, forbidden prefixes and artifacts)\n")
+    out.push("listed_entries: $n\n")
+    out.push("entries:\n")
+    for f in files { out.push("$f\n") }
+    out
+}
+
+priv fn release_zip_attrs(kind: std.sys.FileKind, mode: u32) -> u32 {
+    if kind == .Dir { return ((0o040000u32 | mode) << 16u32) | 0x10u32 }
+    ((0o100000u32 | mode) << 16u32)
+}
+
+priv fn release_zip_path(rel: str, kind: std.sys.FileKind) -> str {
+    if rel == "" { return "rotkeeper/" }
+    if kind == .Dir { return "rotkeeper/$rel/" }
+    "rotkeeper/$rel"
+}
+
+priv fn release_add_dir(mut archive: zip.Archive, path: str, mode: u32) -> () fails { Problem } {
+    let entry = zip.Entry {
+        path: path.clone(),
+        method: .Stored,
+        crc32: 0u32,
+        uncompressed_size: 0u64,
+        raw_compressed: Vec.new<u8>(),
+        version_made_by: 0x0314u16,
+        external_attrs: release_zip_attrs(.Dir, mode),
+    }
+    zip.Archive.put_entry(mut archive, move entry) catch { _ => fail error("zip write failed: $path") }
+}
+
+priv fn release_add_file(mut archive: zip.Archive, path: str, data: [u8], mode: u32) -> () fails { Problem } {
+    let compressed = std.compress.deflate.deflate(data)
+    let entry = zip.Entry {
+        path: path.clone(),
+        method: .Deflated,
+        crc32: std.hash.crc32(data),
+        uncompressed_size: data.len(),
+        raw_compressed: move compressed,
+        version_made_by: 0x0314u16,
+        external_attrs: release_zip_attrs(.File, mode),
+    }
+    zip.Archive.put_entry(mut archive, move entry) catch { _ => fail error("zip write failed: $path") }
+}
+
+priv fn release_verify_zip(wire: [u8], l: Layout) -> () fails { Problem } {
+    let parsed = zip.Archive.from_bytes(wire) catch { _ => fail error("Release archive failed zip integrity test") }
+    let entries = zip.Archive.entries(parsed)
+    let paths: Vec<str> = []
+    for e in entries { paths.push(e.path.clone()) }
+    match release_verify_paths(paths, l) {
+        .Some(msg) => fail error(msg),
+        .None => {},
+    }
+    let opts = zip.Options.default()
+    for i in 0..entries.len() {
+        let _ = zip.Archive.bytes_at(parsed, i, opts) catch { _ => fail error("Release archive failed zip integrity test") }
+    }
+}
+
+priv fn release_build_zip(s: Site, version: str) -> (Vec<u8>, u64) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let l = s.dirs
+    if !(inspect(s.root, "bones/config")? is .Some(.Dir)) { fail error("expected directory: bones/config") }
+    match inspect(s.root, "bones/config/release-manifest.txt")? {
+        .Some(.File) => {},
+        .Some(_) => fail error("expected file, found directory: bones/config/release-manifest.txt"),
+        .None => {},
+    }
+    let items = release_walk(s.root, l)?
+    let files: Vec<str> = []
+    for item in items {
+        if item.kind == .File { files.push("rotkeeper/${item.rel}") }
+    }
+    let manifest = release_manifest_text(version, files)
+    let manifest_bytes = std.bytes.of_str(manifest)
+    let archive = zip.Archive.new()
+    let has_manifest = false
+    for item in items {
+        let path = release_zip_path(item.rel, item.kind)
+        if item.kind == .Dir {
+            release_add_dir(mut archive, path, item.mode)?
+        } else if item.rel == "bones/config/release-manifest.txt" {
+            has_manifest = true
+            release_add_file(mut archive, path, manifest_bytes, item.mode)?
+        } else {
+            let data = std.sys.Fs.read("${s.root}/${item.rel}")?
+            release_add_file(mut archive, path, data, item.mode)?
+        }
+    }
+    if !has_manifest {
+        release_add_file(mut archive, "rotkeeper/bones/config/release-manifest.txt", manifest_bytes, 0o644u32)?
+    }
+    let wire = zip.Archive.to_bytes(archive)
+    release_verify_zip(wire, l)?
+    let count = zip.Archive.entries(zip.Archive.from_bytes(wire) catch { _ => fail error("Release archive failed zip integrity test") }).len()
+    (wire, count)
+}
+
+priv fn release_command(s: Site, args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let version_arg = ""
+    let dry = false
+    let verbose = false
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--dry-run" { dry = true }
+        else if a == "--verbose" || a == "--debug" { verbose = true }
+        else if a == "--quiet" { verbose = false }
+        else if a.starts_with("-") { fail error("Unknown flag or legacy option deprecated: $a") }
+        else if version_arg == "" { version_arg = a.clone() }
+        i += 1
+    }
+    let version = if version_arg == "" { s.version.clone() } else { version_arg.clone() }
+    if version == "" { fail error("No version specified for release.") }
+    if !release_version_ok(version) { fail error("Invalid release version: $version") }
+    let rel_zip = "bones/archive/releases/rotkeeper-$version.zip"
+    if dry {
+        std.sys.Stdio.eprintln("[PLAN] would stage framework distribution into bones/tmp/release-staging")
+        std.sys.Stdio.eprintln("[PLAN] would package rotkeeper-$version.zip into $rel_zip")
+        return "[DRY-RUN] would package rotkeeper-$version.zip — $rel_zip (no archive written)\n"
+    }
+    check_dir(s.root, "bones/archive")?
+    check_dir(s.root, "bones/archive/releases")?
+    check_target(s.root, rel_zip)?
+    let (wire, count) = release_build_zip(s, version)?
+    publish(s.root, rel_zip, wire)?
+    if verbose {
+        std.sys.Stdio.eprintln("[PLAN] packaged $rel_zip ($count entries)")
+    }
+    "✓ Release complete — rotkeeper-$version.zip — $rel_zip — $count files\n"
+}
