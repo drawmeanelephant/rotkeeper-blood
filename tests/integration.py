@@ -1638,8 +1638,16 @@ def status_fixture(root):
     assert_snapshot("help/preflight.txt", help_site, invoke(help_site, "preflight", "--help").stdout)
     assert_snapshot("help/render.txt", help_site, invoke(help_site, "render", "--help").stdout)
     assert_snapshot("help/assets.txt", help_site, invoke(help_site, "assets", "--help").stdout)
+    assert_snapshot("help/links.txt", help_site, invoke(help_site, "links", "--help").stdout)
+    assert_snapshot("help/a11y.txt", help_site, invoke(help_site, "a11y", "--help").stdout)
     assert invoke(help_site, "help").stdout == invoke(help_site, "--help").stdout
     assert invoke(help_site, "status", "--version").stdout == "rotkeeper-blood status v0.10.0\n"
+    assert invoke(help_site, "links", "--version").stdout == "rotkeeper-blood links v0.10.0\n"
+    assert invoke(help_site, "a11y", "--version").stdout == "rotkeeper-blood a11y v0.10.0\n"
+    assert invoke(help_site, "links", "-v").stdout == "rotkeeper-blood links v0.10.0\n"
+    assert invoke(help_site, "a11y", "-v").stdout == "rotkeeper-blood a11y v0.10.0\n"
+    assert invoke(help_site, "links", "-h").stdout == invoke(help_site, "links", "--help").stdout
+    assert invoke(help_site, "a11y", "-h").stdout == invoke(help_site, "a11y", "--help").stdout
     assert invoke(help_site, "--version").stdout == "rotkeeper-blood v0.10.0\n"
     assert invoke(malformed, "status", "--help").returncode == 0
     assert invoke(malformed, "status", "--version").returncode == 0
@@ -1924,6 +1932,351 @@ def status_differential_fixture(root):
     print("status and preflight differential fixture passed")
 
 
+def write_audit_site(site, broken=True, export_ref=False):
+    config = ("project: Probe\nauthor: Probe\ntitle: Probe\nlayout_style: crypt\n"
+              "input_format: markdown\nrender_profile: html\n"
+              "markdown_extensions: [comments]\ndefault_template: theme-a.html\n")
+    templates = {
+        "theme-a.html": '<link rel="stylesheet" href="css/theme-a.css"><title>$title$</title>$body$',
+        "theme-b.html": '<link rel="stylesheet" href="css/theme-b.css">$body$',
+        "theme-c.html": '<link rel="stylesheet" href="css/theme-c.css">$body$',
+        "no-css.html": '<title>$title$</title>$body$',
+    }
+    css_a = '''@import url("partial.css");
+:root { --bg: #ffffff; --text: #000000; --muted: #000000; --accent: #000000; --code-bg: #000000; --code-text: #ffffff; }
+@media (prefers-color-scheme: dark) { :root { --bg: #000000; --text: #ffffff; --muted: #ffffff; --accent: #ffffff; --code-bg: #111111; --code-text: #ffffff; --surface: #111111; } }
+.palette-amber { --bg: #ffffff; --text: #000000; --muted: #000000; --accent: #000000; --code-bg: #000000; --code-text: #ffffff; --surface: #111111; }
+.btn:focus { outline: 2px solid #000; }
+table { overflow-x: auto; } pre { overflow-x: auto; }
+.bad-inline { color: #777777; background: #888888; }
+.warn-inline { color: #777777; background: #ffffff; }
+'''
+    css_partial = ":root { --surface: #f0f0f0; }\n"
+    css_b = """:root { --bg: #ffffff; --text: #000000; --muted: #000000; --accent: #000000; --code-bg: #000000; --code-text: #ffffff; }
+.btn:focus { outline: 2px solid #000; }
+table { overflow-x: auto; } pre { overflow-x: auto; }
+"""
+    css_c = """:root { --bg: #ffffff; --text: #777777; --muted: #888888; --accent: #999999; --code-bg: #aaaaaa; --code-text: #bbbbbb; }
+"""
+    assets = {
+        "css/theme-a.css": css_a,
+        "css/partial.css": css_partial,
+        "css/theme-b.css": css_b,
+        "css/theme-c.css": css_c,
+    }
+    if broken:
+        index_lines = [
+            "<!doctype html>",
+            "<html>",
+            "<head>",
+            '<link rel="stylesheet" href="missing.css">',
+            '<script src="missing.js"></script>',
+            "</head>",
+            '<body id="top">',
+            '<a href="sub/page.html#there">ok anchor</a>',
+            '<a href="sub/page.html#there%20x">encoded ok</a>',
+            '<a href="sub/page.html?x=1#there">query ok</a>',
+            '<a href="sub/page.html#nope">bad anchor</a>',
+            '<a href="#absent">bad local</a>',
+            '<a href="missing.html">bad file</a>',
+            '<a href="../outside.html">outside</a>',
+            '<a href="dir/">dir ok</a>',
+            '<a href="/sub/page.html">root ok</a>',
+            '<a href="mailto:a@b">mail</a>',
+            '<a href="tel:123">tel</a>',
+            '<a href="javascript:void(0)">js</a>',
+            '<a href="https://example.com">ext</a>',
+            '<a href="#top">top ok</a>',
+            '<img src="missing.png">',
+            '<a href="sub/page.html#there#more">hash frag</a>',
+            "</body>",
+            "</html>",
+        ]
+        sub_lines = [
+            "<html>",
+            "<body>",
+            '<div id="there"></div>',
+            '<div id="there x"></div>',
+            '<a href="#missing">self bad</a>',
+            '<a href="../index.html#top">back ok</a>',
+            "</body>",
+            "</html>",
+        ]
+        output = {
+            "index.html": "\n".join(index_lines) + "\n",
+            "sub/page.html": "\n".join(sub_lines) + "\n",
+            "dir/index.html": "<html><body>dir</body></html>\n",
+        }
+    else:
+        output = {
+            "index.html": '<!doctype html>\n<html><body><a href="sub/page.html#there">ok</a><a href="#top">top</a><a href="sub/page.html?x=1#there">q</a><a href="dir/">dir</a><a href="mailto:a@b">m</a><a href="https://example.com">e</a><div id="top"></div></body></html>\n',
+            "sub/page.html": '<html><body><div id="there"></div><a href="../index.html#top">back</a></body></html>\n',
+            "dir/index.html": "<html><body>dir</body></html>\n",
+        }
+    write_status_site(site, config=config, templates=templates, assets=assets, output=output, export_ref=export_ref)
+    return site
+
+
+def audit_normalize(text, site):
+    text = normalize_root(text, site)
+    text = re.sub(r"\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]", "[TIMESTAMP]", text)
+    text = re.sub(r"link-report-\d{8}_\d{6}\.md", "link-report-TIMESTAMP.md", text)
+    text = re.sub(r"a11y-report-\d{8}_\d{6}\.md", "a11y-report-TIMESTAMP.md", text)
+    text = re.sub(r"a11y-result\.[A-Za-z0-9]+", "a11y-result.RANDOM", text)
+    return text
+
+
+def audit_json(stdout):
+    return json.loads(stdout[:stdout.rindex("}") + 1])
+
+
+def links_a11y_fixture(root):
+    site = write_audit_site(root / "audit-native-broken", broken=True)
+    result = invoke(site, "links", "--json", "--dry-run", expected=1)
+    data = audit_json(result.stdout)
+    assert data["scan_root"] == str((site / "output").resolve())
+    assert data["pages"] == 3 and data["checked"] == 16 and data["failures"] == 9
+    details = data["failures_detail"]
+    assert [(d["source"], d["target"], d["type"], d["line"]) for d in details] == [
+        ("index.html", "missing.css", "missing file", 4),
+        ("index.html", "missing.js", "missing file", 5),
+        ("index.html", "sub/page.html#nope", "missing anchor", 11),
+        ("index.html", "#absent", "missing anchor", 12),
+        ("index.html", "missing.html", "missing file", 13),
+        ("index.html", "../outside.html", "outside rendered root", 14),
+        ("index.html", "missing.png", "missing file", 22),
+        ("index.html", "sub/page.html#there#more", "missing anchor", 23),
+        ("sub/page.html", "#missing", "missing anchor", 5),
+    ]
+    assert details[0]["excerpt"] == '<link rel="stylesheet" href="missing.css">'
+    assert "[DRY-RUN] Would write link audit report to" in result.stdout
+    assert not list((site / "bones/reports").glob("link-report-*.md"))
+
+    result = invoke(site, "links", "--report", "bones/reports/links.md", expected=1)
+    report = (site / "bones/reports/links.md").read_text()
+    assert report.startswith("# Rendered Link Audit\n")
+    assert f"- Scan root: `{(site / 'output').resolve()}`" in report
+    assert "- Pages: 3\n- Local links/assets checked: 16\n- Failures: 9\n" in report
+    assert "- **missing file** (line 4): `index.html` → `missing.css`" in report
+    assert "  - excerpt: `<link rel=\"stylesheet\" href=\"missing.css\">`" in report
+    assert "✗ 7/16 links OK — 9 broken in 2 pages" in result.stdout
+    assert "index.html: 8 broken — e.g. missing.css (missing file line 4)" in result.stdout
+    assert "sub/page.html: 1 broken — e.g. #missing (missing anchor line 5)" in result.stdout
+    assert "  run with --fix-hint for per-failure hints, --json for machine" in result.stdout
+
+    result = invoke(site, "links", "--dry-run", "--verbose", "--fix-hint", expected=1)
+    assert '  index.html:4 [missing file] missing.css — excerpt: <link rel="stylesheet" href="missing.css"> — hint: file not found under ' in result.stdout
+    assert '  index.html:11 [missing anchor] sub/page.html#nope — excerpt: <a href="sub/page.html#nope">bad anchor</a> — hint: anchor not found (check id in index.html)' in result.stdout
+    assert '  index.html:14 [outside rendered root] ../outside.html — excerpt: <a href="../outside.html">outside</a>' in result.stdout
+    assert '  sub/page.html:5 [missing anchor] #missing — excerpt: <a href="#missing">self bad</a> — hint: anchor not found (check id in sub/page.html)' in result.stdout
+
+    result = invoke(site, "links", "--json", "--report", "bones/reports/links-json.md", expected=1)
+    report = (site / "bones/reports/links-json.md").read_text()
+    assert report.startswith("# Rendered Link Audit (JSON mode)\n")
+    assert "- Failures: 9\n" in report
+
+    for path in (site / "bones/reports").glob("link-report-*.md"):
+        path.unlink()
+    result = invoke(site, "links", expected=1)
+    reports = list((site / "bones/reports").glob("link-report-*.md"))
+    assert len(reports) == 1 and reports[0].read_text().startswith("# Rendered Link Audit\n")
+
+    result = invoke(site, "links", "--verbose", "--report", "bones/reports/links-verbose.md", expected=1)
+    assert "[INFO] Link audit report written to" in result.stdout
+
+    result = invoke(site, "links", "--root", "output/sub", "--json", "--dry-run", expected=1)
+    data = audit_json(result.stdout)
+    assert data["pages"] == 1 and data["checked"] == 2 and data["failures"] == 2
+    assert [d["target"] for d in data["failures_detail"]] == ["#missing", "../index.html#top"]
+
+    clean = write_audit_site(root / "audit-native-clean", broken=False)
+    result = invoke(clean, "links", "--json", "--dry-run")
+    data = audit_json(result.stdout)
+    assert data["pages"] == 3 and data["checked"] == 5 and data["failures"] == 0
+    assert data["failures_detail"] == []
+    result = invoke(clean, "links", "--report", "bones/reports/links.md")
+    assert "✓ 5/5 links OK — 0 broken — output clean" in result.stdout
+    assert "All local rendered links and asset references resolve." in (clean / "bones/reports/links.md").read_text()
+
+    for args, needle in [
+        (("links", "--root", "../outside"), "--root must resolve under OUTPUT_DIR"),
+        (("links", "--root", "output/nope"), "Rendered scan directory does not exist"),
+        (("links", "--bogus"), "Unknown option: --bogus"),
+        (("links", "--root"), "--root requires an argument"),
+    ]:
+        result = invoke(site, *args, expected=1)
+        assert needle in result.stderr, (args, result.stderr)
+
+    result = invoke(site, "a11y", "--json", "--dry-run", expected=1)
+    data = audit_json(result.stdout)
+    assert data["standard"] == "WCAG 2.x AA" and data["aa_normal"] == 4.5 and data["aa_large"] == 3.0
+    assert data["skipped_templates"] == ["no-css.html"]
+    assert [t["css"] for t in data["themes"]] == ["theme-a.css", "theme-b.css", "theme-c.css"]
+    assert data["themes"][0]["imports"] == ["partial.css"]
+    assert data["themes"][0]["templates"] == ["theme-a.html"]
+    assert [t["verdict"] for t in data["themes"]] == ["FAIL", "PASS", "FAIL"]
+    assert data["summary"] == {"themes": 3, "pass": 1, "warn": 0, "fail": 2}
+    assert data["themes"][0]["inline_pairs"][0]["selector"] == ".bad-inline"
+    assert data["themes"][0]["inline_pairs"][0]["ratio"] == 1.26
+    assert data["themes"][0]["inline_pairs"][1]["ratio"] == 4.48
+    assert "[INFO] Accessibility audit JSON emitted: 2 theme(s) failing" in result.stdout
+    assert not list((site / "bones/tmp").glob("a11y-result.*"))
+    assert not list((site / "bones/reports").glob("a11y-report-*.md"))
+
+    result = invoke(site, "a11y", "--report", "bones/reports/a11y.md", expected=1)
+    report = (site / "bones/reports/a11y.md").read_text()
+    assert report.startswith("# Theme Accessibility Audit\n")
+    assert "- Themes audited: 3 (discovered from template stylesheet links)" in report
+    assert "- Verdicts: 1 pass, 0 warn, 2 fail" in report
+    assert "- Templates without stylesheet links (skipped): no-css.html" in report
+    assert "| `theme-a.css` | `theme-a.html` | 3 | 1.11:1 | PASS | PASS | FAIL |" in report
+    assert "### theme-a.css (`theme-a.css` <- `partial.css`)" in report
+    assert "#### scope `palette-amber` — FAIL" in report
+    assert "| body text / surface | --text #000000 | --surface #111111 | 1.11:1 | 4.5:1 | FAIL |  |" in report
+    assert "#### hardcoded color/background pairs" in report
+    assert "| `.bad-inline` | `#777777` | `#888888` | 1.26:1 | FAIL | hardcoded pair below AA; verify rendered font size |" in report
+    assert "✗ theme-a.css —" in result.stdout
+    assert "✓ theme-b.css — all scopes pass" in result.stdout
+    assert "✗ theme-c.css —" in result.stdout
+    assert "✗ a11y: 2 theme(s) failing — see" in result.stdout
+
+    result = invoke(site, "a11y", "--dry-run", expected=1)
+    assert "✗ theme-a.css —" in result.stdout
+    assert "[DRY-RUN] Would write accessibility report to" in result.stdout
+    assert "📄 Accessibility audit preview written to" in result.stdout
+    previews = list((site / "bones/tmp").glob("a11y-result.*"))
+    assert previews and previews[0].read_text().startswith("# Theme Accessibility Audit\n")
+    assert not list((site / "bones/reports").glob("a11y-report-*.md"))
+
+    result = invoke(site, "a11y", "--verbose", "--report", "bones/reports/a11y-verbose.md", expected=1)
+    assert "[INFO] Accessibility report written to" in result.stdout
+
+    result = invoke(site, "a11y", "--css-dir", "home/assets/css", "--json", "--dry-run", expected=1)
+    assert len(audit_json(result.stdout)["themes"]) == 3
+
+    clean_a11y = write_audit_site(root / "audit-native-a11y-clean", broken=False)
+    for rel in ["bones/templates/theme-a.html", "bones/templates/theme-c.html",
+                "home/assets/css/theme-a.css", "home/assets/css/theme-c.css", "home/assets/css/partial.css"]:
+        (clean_a11y / rel).unlink()
+    result = invoke(clean_a11y, "a11y", "--json", "--dry-run")
+    data = audit_json(result.stdout)
+    assert [t["css"] for t in data["themes"]] == ["theme-b.css"]
+    assert data["summary"] == {"themes": 1, "pass": 1, "warn": 0, "fail": 0}
+    (clean_a11y / "bones/reports").mkdir(parents=True)
+    result = invoke(clean_a11y, "a11y", "--report", "bones/reports/a11y.md")
+    assert "✓ a11y: all 1 themes pass WCAG AA contrast, focus, and legibility checks" in result.stdout
+
+    for args, needle in [
+        (("a11y", "--css-dir", "../outside"), "--css-dir must resolve under ASSETS_DIR"),
+        (("a11y", "--css-dir", "home/assets/nope"), "Theme CSS directory does not exist"),
+        (("a11y", "--bogus"), "Unknown option: --bogus"),
+        (("a11y", "--css-dir"), "--css-dir requires an argument"),
+    ]:
+        result = invoke(site, *args, expected=1)
+        assert needle in result.stderr, (args, result.stderr)
+
+    result = invoke(site, "a11y", "--report", "missing-dir/report.md", expected=1)
+    assert not (site / "missing-dir").exists()
+    assert result.stderr != ""
+    print("links and a11y fixture passed")
+
+
+def links_a11y_differential_fixture(root):
+    oracle = write_audit_site(root / "audit-diff-oracle", broken=True, export_ref=True)
+    native = write_audit_site(root / "audit-diff-native", broken=True, export_ref=True)
+
+    def compare_links(args, sort_lines=False, report=None):
+        ro = ref_run(oracle, *args)
+        rn = invoke(native, *args, expected=ro.returncode)
+        assert ro.returncode == rn.returncode, (args, ro.returncode, rn.returncode)
+        a = audit_normalize(ro.stdout, oracle)
+        b = audit_normalize(rn.stdout, native)
+        if sort_lines:
+            assert sorted(a.splitlines()) == sorted(b.splitlines()), (args, a, b)
+        else:
+            assert a == b, (args, a, b)
+        if report:
+            ra = normalize_root((oracle / report).read_text(), oracle)
+            rb = normalize_root((native / report).read_text(), native)
+            assert ra == rb, (args, report)
+
+    for args in [
+        ("links", "--json", "--dry-run"),
+        ("links", "--json", "--report", "bones/reports/links-json.md"),
+        ("links", "--dry-run", "--verbose", "--fix-hint"),
+        ("links", "--dry-run", "--verbose"),
+        ("links", "--dry-run", "--fix-hint"),
+        ("links", "--dry-run"),
+        ("links", "--report", "bones/reports/links.md"),
+        ("links", "--report", "bones/reports/links-hint.md", "--fix-hint"),
+    ]:
+        sort_lines = "--verbose" not in args and "--json" not in args
+        report = args[args.index("--report") + 1] if "--report" in args else None
+        compare_links(args, sort_lines=sort_lines, report=report)
+
+    clean_o = write_audit_site(root / "audit-diff-clean-oracle", broken=False, export_ref=True)
+    clean_n = write_audit_site(root / "audit-diff-clean-native", broken=False, export_ref=True)
+    for args in [("links", "--json", "--dry-run"), ("links", "--dry-run"),
+                 ("links", "--report", "bones/reports/links.md")]:
+        ro = ref_run(clean_o, *args)
+        rn = invoke(clean_n, *args, expected=ro.returncode)
+        assert ro.returncode == rn.returncode == 0, args
+        assert audit_normalize(ro.stdout, clean_o) == audit_normalize(rn.stdout, clean_n), args
+        if "--report" in args:
+            assert normalize_root((clean_o / "bones/reports/links.md").read_text(), clean_o) == \
+                normalize_root((clean_n / "bones/reports/links.md").read_text(), clean_n)
+
+    for args in [
+        ("a11y", "--json", "--dry-run"),
+        ("a11y", "--json"),
+        ("a11y", "--dry-run"),
+        ("a11y", "--dry-run", "--verbose"),
+        ("a11y", "--report", "bones/reports/a11y.md"),
+        ("a11y", "--verbose", "--report", "bones/reports/a11y-verbose.md"),
+    ]:
+        ro = ref_run(oracle, *args)
+        rn = invoke(native, *args, expected=ro.returncode)
+        assert ro.returncode == rn.returncode, (args, ro.returncode, rn.returncode)
+        assert audit_normalize(ro.stdout, oracle) == audit_normalize(rn.stdout, native), args
+        if "--report" in args:
+            report = args[args.index("--report") + 1]
+            assert normalize_root((oracle / report).read_text(), oracle) == \
+                normalize_root((native / report).read_text(), native), args
+
+    for site in (clean_o, clean_n):
+        for rel in ["bones/templates/theme-a.html", "bones/templates/theme-c.html",
+                    "home/assets/css/theme-a.css", "home/assets/css/theme-c.css", "home/assets/css/partial.css"]:
+            (site / rel).unlink()
+    for args in [("a11y", "--json", "--dry-run"), ("a11y", "--dry-run"),
+                 ("a11y", "--report", "bones/reports/a11y.md")]:
+        ro = ref_run(clean_o, *args)
+        rn = invoke(clean_n, *args, expected=ro.returncode)
+        assert ro.returncode == rn.returncode == 0, args
+        assert audit_normalize(ro.stdout, clean_o) == audit_normalize(rn.stdout, clean_n), args
+        if "--report" in args:
+            assert normalize_root((clean_o / "bones/reports/a11y.md").read_text(), clean_o) == \
+                normalize_root((clean_n / "bones/reports/a11y.md").read_text(), clean_n)
+
+    for args, needle in [
+        (("links", "--root", "../outside"), "--root must resolve under OUTPUT_DIR"),
+        (("links", "--root", "output/nope"), "Rendered scan directory does not exist"),
+        (("links", "--bogus"), "Unknown option: --bogus"),
+        (("a11y", "--css-dir", "../outside"), "--css-dir must resolve under ASSETS_DIR"),
+        (("a11y", "--css-dir", "home/assets/nope"), "Theme CSS directory does not exist"),
+        (("a11y", "--bogus"), "Unknown option: --bogus"),
+    ]:
+        ro = ref_run(oracle, *args)
+        rn = invoke(native, *args, expected=ro.returncode)
+        assert ro.returncode == rn.returncode == 1, args
+        assert needle in normalize_root(ro.stdout, oracle), (args, ro.stdout)
+        assert needle in normalize_root(rn.stderr, native), (args, rn.stderr)
+    for args in [("links", "--root"), ("a11y", "--css-dir")]:
+        ro = ref_run(oracle, *args)
+        rn = invoke(native, *args, expected=ro.returncode)
+        assert ro.returncode == rn.returncode == 1, args
+    print("links and a11y differential fixture passed")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="rotkeeper-blood-") as temp:
         layouts(Path(temp))
@@ -1933,6 +2286,7 @@ if __name__ == "__main__":
         template_fixture(Path(temp))
         status_fixture(Path(temp))
         markdown_fixture(Path(temp), os.getenv("DIFFERENTIAL") == "1")
+        links_a11y_fixture(Path(temp))
         if os.getenv("DIFFERENTIAL") == "1":
             differential(Path(temp))
             assets_layouts(Path(temp))
@@ -1940,3 +2294,4 @@ if __name__ == "__main__":
             navigation_fixture(Path(temp))
             template_differential_fixture(Path(temp))
             status_differential_fixture(Path(temp))
+            links_a11y_differential_fixture(Path(temp))

@@ -1,0 +1,35 @@
+rotkeeper-blood a11y — Theme accessibility audit (v0.10.0)
+
+Usage:
+  rotkeeper-blood a11y [options]
+
+Description:
+  Audits every theme stylesheet reachable from bones/templates/*.html:
+    1. WCAG 2.x contrast ratios for semantic color pairs (body text on
+       page background and surface, code text on code background,
+       secondary text and accent links on the page background) across
+       every palette scope the stylesheet declares: default,
+       prefers-color-scheme: dark overrides, and opt-in .palette-*
+       terminal variants.
+    2. Focus states for interactive elements (:focus / :focus-visible
+       rules that paint a visible indicator).
+    3. Narrow-viewport legibility spot-checks for wide tables and code
+       blocks (overflow-x or pre-wrap strategy).
+  Results are recorded per theme under bones/reports/.
+
+Options:
+  --css-dir DIR    Theme CSS directory; defaults to ASSETS_DIR/css
+  --report FILE    Report destination; defaults to bones/reports/a11y-report-*.md
+  --json           Emit machine-readable JSON instead of the markdown report
+  --dry-run        Run the audit without writing the report
+  --verbose        Show detailed log output
+  --help, -h       Show this help message and exit
+  --version, -v    Show script version and quit
+
+Examples:
+  rotkeeper-blood a11y                    # Audit all themes, write reports
+  rotkeeper-blood a11y --json             # Machine-readable findings
+
+Exit codes:
+  0    All themes pass
+  1    One or more themes fail, or audit error

@@ -1,0 +1,895 @@
+namespace rk
+
+priv struct ColorPair {
+    priv label: str,
+    priv skip: bool,
+    priv fg: str,
+    priv bg: str,
+    priv ratio: f64,
+    priv ratio_text: str,
+    priv threshold: f64,
+    priv verdict: str,
+    priv note: str,
+}
+
+priv struct ScopeResult {
+    priv label: str,
+    priv pairs: Vec<ColorPair>,
+    priv has_worst: bool,
+    priv worst: f64,
+    priv focus: FocusResult,
+    priv narrow: NarrowResult,
+    priv verdict: str,
+}
+
+priv struct ThemeResult {
+    priv css: str,
+    priv imports: Vec<str>,
+    priv templates: Vec<str>,
+    priv scopes: Vec<ScopeResult>,
+    priv inline_pairs: Vec<InlinePair>,
+    priv verdict: str,
+}
+
+priv struct A11yReport {
+    priv themes: Vec<ThemeResult>,
+    priv skipped: Vec<str>,
+    priv pass_count: u64,
+    priv warn_count: u64,
+    priv fail_count: u64,
+}
+
+priv struct Picked {
+    priv name: Option<str>,
+    priv hex: Option<str>,
+}
+
+priv struct CodePick {
+    priv bg: Picked,
+    priv text: Picked,
+    priv fallback: Option<str>,
+}
+
+priv struct ThemeInfo {
+    priv key: str,
+    priv entry: str,
+    priv chain: Vec<str>,
+    priv templates: Vec<str>,
+}
+
+priv fn a11y_role_candidates(role: str) -> Vec<str> {
+    if role == "bg" { return ["--bg-color", "--bg", "--paper", "--txp-page-bg"] }
+    if role == "surface" { return ["--surface-color", "--surface", "--slab", "--txp-paper-bg"] }
+    if role == "text" { return ["--text-primary", "--text-color", "--text", "--ink", "--txp-text-main"] }
+    if role == "muted" { return ["--text-secondary", "--dim-text", "--muted-color", "--muted", "--txp-text-muted"] }
+    if role == "accent" { return ["--accent-color", "--accent-hover", "--accent", "--txp-crimson"] }
+    if role == "code_bg" { return ["--code-bg", "--code-bg-color", "--txp-pre-bg", "--txp-code-bg"] }
+    if role == "code_text" { return ["--code-text", "--txp-pre-text", "--txp-code-text"] }
+    []
+}
+
+priv fn a11y_pick_role(scope: Map<str, str>, role: str) -> Picked {
+    for cand in a11y_role_candidates(role) {
+        if scope.contains(cand) {
+            return Picked { name: .Some(cand.clone()), hex: .Some(scope.get(cand) ?? "") }
+        }
+    }
+    Picked { name: .None, hex: .None }
+}
+
+priv fn a11y_pick_code(scope: Map<str, str>) -> CodePick {
+    let bg = a11y_pick_role(scope, "code_bg")
+    let text = a11y_pick_role(scope, "code_text")
+    let fallback: Option<str> = .None
+    if text.hex is .None {
+        let acc = a11y_pick_role(scope, "accent")
+        if acc.hex is .Some(_) {
+            text = acc
+            fallback = .Some("accent fallback (no code-text token)")
+        } else {
+            let body = a11y_pick_role(scope, "text")
+            if body.hex is .Some(_) {
+                text = body
+                fallback = .Some("body text fallback (no code-text token)")
+            }
+        }
+    }
+    CodePick { bg: bg, text: text, fallback: fallback }
+}
+
+priv fn a11y_audit_contrast(label: str, fg: Picked, bg: Picked, hard: bool, fg_role: str, bg_role: str) -> ColorPair {
+    if fg.hex is .None || bg.hex is .None {
+        let missing: Vec<str> = []
+        if fg.hex is .None {
+            let name = if fg_role != "" {
+                fg_role.clone()
+            } else if fg.name is .Some(n) {
+                n.clone()
+            } else {
+                "foreground"
+            }
+            missing.push(move name)
+        }
+        if bg.hex is .None {
+            let name = if bg_role != "" {
+                bg_role.clone()
+            } else if bg.name is .Some(n) {
+                n.clone()
+            } else {
+                "background"
+            }
+            missing.push(move name)
+        }
+        let note = "missing token(s): ${std.text.join(missing, ", ")}"
+        return ColorPair { label: label.clone(), skip: true, fg: "", bg: "", ratio: 0.0, ratio_text: "", threshold: 0.0, verdict: "SKIP", note: move note }
+    }
+    let fg_hex = fg.hex ?? ""
+    let bg_hex = bg.hex ?? ""
+    let ratio_raw = css_contrast(fg_hex, bg_hex)
+    let ratio_text = css_ratio_text(ratio_raw)
+    let ratio = css_ratio_value(ratio_raw)
+    let verdict = css_verdict_for(ratio, hard)
+    let note = if verdict == "WARN" {
+        "below AA normal-size 4.5:1; acceptable only as large text (>= 3.0:1)"
+    } else {
+        ""
+    }
+    let fg_name = fg.name ?? ""
+    let bg_name = bg.name ?? ""
+    let fg_str = "$fg_name $fg_hex"
+    let bg_str = "$bg_name $bg_hex"
+    let threshold = if hard { 4.5 } else { 3.0 }
+    ColorPair { label: label.clone(), skip: false, fg: move fg_str, bg: move bg_str, ratio: ratio, ratio_text: move ratio_text, threshold: threshold, verdict: move verdict, note: move note }
+}
+
+priv fn a11y_worst(verdicts: Vec<str>) -> str {
+    let rank: u64 = 0
+    for v in verdicts {
+        let r: u64 = if v == "FAIL" { 2 } else if v == "WARN" { 1 } else { 0 }
+        if r > rank { rank = r }
+    }
+    if rank == 2 { return "FAIL" }
+    if rank == 1 { return "WARN" }
+    "PASS"
+}
+
+priv fn a11y_audit_scope(label: str, scope: Map<str, str>, full_css: str) -> ScopeResult {
+    let pairs: Vec<ColorPair> = []
+    let fg = a11y_pick_role(scope, "text")
+    let bg = a11y_pick_role(scope, "bg")
+    pairs.push(a11y_audit_contrast("body text / page bg", fg, bg, true, "text", "bg"))
+    let fg2 = a11y_pick_role(scope, "text")
+    let bg2 = a11y_pick_role(scope, "surface")
+    pairs.push(a11y_audit_contrast("body text / surface", fg2, bg2, true, "text", "surface"))
+    let fg3 = a11y_pick_role(scope, "muted")
+    let bg3 = a11y_pick_role(scope, "bg")
+    pairs.push(a11y_audit_contrast("secondary text / page bg", fg3, bg3, false, "muted", "bg"))
+    let fg4 = a11y_pick_role(scope, "accent")
+    let bg4 = a11y_pick_role(scope, "bg")
+    pairs.push(a11y_audit_contrast("accent link / page bg", fg4, bg4, false, "accent", "bg"))
+    let cp = a11y_pick_code(scope)
+    let code_pair = a11y_audit_contrast("code text / code bg", cp.text, cp.bg, true, "code_text", "code_bg")
+    if cp.fallback is .Some(fb) {
+        if code_pair.verdict != "SKIP" {
+            if code_pair.note != "" {
+                code_pair.note = "${code_pair.note}; $fb"
+            } else {
+                code_pair.note = fb.clone()
+            }
+        }
+    }
+    pairs.push(code_pair)
+    let inv_fg = scope.get("--inverse-ink") ?? ""
+    let inv_bg = scope.get("--inverse-paper") ?? ""
+    if inv_fg != "" && inv_bg != "" {
+        let fg_inv = Picked { name: .Some("--inverse-ink"), hex: .Some(inv_fg) }
+        let bg_inv = Picked { name: .Some("--inverse-paper"), hex: .Some(inv_bg) }
+        pairs.push(a11y_audit_contrast("inverse ink / inverse paper", fg_inv, bg_inv, true, "", ""))
+    }
+    if scope.contains("--bg-color") || scope.contains("--bg") {
+        let bg_fill = a11y_pick_role(scope, "bg")
+        let acc_fill = a11y_pick_role(scope, "accent")
+        if acc_fill.hex is .Some(_) {
+            pairs.push(a11y_audit_contrast("page text on accent fill", bg_fill, acc_fill, false, "", ""))
+        }
+    }
+    let focus = css_focus_audit(full_css)
+    let narrow = css_narrow_audit(full_css)
+    let verdicts: Vec<str> = []
+    let has_worst = false
+    let worst: f64 = 0.0
+    for p in pairs {
+        verdicts.push(p.verdict.clone())
+        if !p.skip {
+            if !has_worst || p.ratio < worst {
+                worst = p.ratio
+                has_worst = true
+            }
+        }
+    }
+    verdicts.push(focus.verdict.clone())
+    verdicts.push(narrow.verdict.clone())
+    let scope_verdict = a11y_worst(verdicts)
+    ScopeResult { label: label.clone(), pairs: move pairs, has_worst: has_worst, worst: worst, focus: focus, narrow: narrow, verdict: move scope_verdict }
+}
+
+priv fn a11y_audit_theme(info: ThemeInfo, css_dir: str) -> ThemeResult needs { std.sys.Fs } {
+    let css_name = std.path.file_name(info.entry) ?? info.entry
+    let import_names: Vec<str> = []
+    for p in info.chain {
+        if p != info.entry { import_names.push(std.path.relative(css_dir, p)) }
+    }
+    let texts: Vec<str> = []
+    for p in info.chain {
+        let .Some(raw) = audit_read_lossy(p) else { continue }
+        texts.push(css_strip_comments(raw))
+    }
+    let full_css = std.text.join(texts, "\n")
+    let (base, dark, palettes) = css_parse_scopes(full_css)
+    let scopes: Vec<ScopeResult> = []
+    scopes.push(a11y_audit_scope("default", base, full_css))
+    if !dark.is_empty() {
+        let merged: Map<str, str> = Map.new()
+        css_merge_into(mut merged, base)
+        css_merge_into(mut merged, dark)
+        scopes.push(a11y_audit_scope("prefers-dark", merged, full_css))
+    }
+    let pal_names: Vec<str> = []
+    for k in palettes.keys_view() { pal_names.push(k.clone()) }
+    pal_names.sort()
+    for name in pal_names {
+        let merged: Map<str, str> = Map.new()
+        css_merge_into(mut merged, base)
+        let pv = palettes.get(name) ?? Map.new()
+        css_merge_into(mut merged, pv)
+        scopes.push(a11y_audit_scope(name, merged, full_css))
+    }
+    let inline_pairs = css_inline_pairs(full_css)
+    let verdicts: Vec<str> = []
+    for s in scopes { verdicts.push(s.verdict.clone()) }
+    for p in inline_pairs { verdicts.push(p.verdict.clone()) }
+    let theme_verdict = a11y_worst(verdicts)
+    ThemeResult { css: move css_name, imports: move import_names, templates: info.templates.clone(), scopes: move scopes, inline_pairs: move inline_pairs, verdict: move theme_verdict }
+}
+
+priv fn a11y_tag_has_stylesheet(tag: str) -> bool {
+    let i: u64 = 0
+    while i < tag.len() {
+        let found = css_find_ci(tag, "rel=", i)
+        let .Some(at) = found else { break }
+        let q = at + 4
+        if q < tag.len() {
+            let b = tag.byte(q)
+            if b == '"' || b == '\'' {
+                let val = q + 1
+                if html_ends_at_ci(tag, val, "stylesheet") && val + 10 < tag.len() && tag.byte(val + 10) == b {
+                    return true
+                }
+            }
+        }
+        i = at + 1
+    }
+    false
+}
+
+priv fn a11y_css_name_from_href(href: str) -> Option<str> {
+    let i: u64 = 0
+    while i < href.len() {
+        let found = html_find_sub(href, "css/", i)
+        let .Some(at) = found else { break }
+        let rest = href[at + 4..href.len()]
+        if rest.len() > 4 && rest.ends_with(".css") {
+            let good = for k in 0..rest.len() - 4 {
+                let b = rest.byte(k)
+                let ok = ascii_alnum(b) || b == '.' || b == '_' || b == '-'
+                if !ok { break false }
+            } else { true }
+            if good { return .Some(rest.clone()) }
+        }
+        i = at + 1
+    }
+    .None
+}
+
+priv fn a11y_template_css_names(html: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let pos: u64 = 0
+    let n = html.len()
+    while pos < n {
+        let found = css_find_ci(html, "<link", pos)
+        let .Some(at) = found else { break }
+        let after = at + 5
+        if after < n && css_word_at(html, after) {
+            pos = at + 1
+            continue
+        }
+        let gt_opt = html_find_byte(html, '>', after)
+        let .Some(gt) = gt_opt else { break }
+        let tag = html[at..gt + 1]
+        if a11y_tag_has_stylesheet(tag) {
+            let hpos: u64 = 0
+            while hpos < tag.len() {
+                let hfound = css_find_ci(tag, "href=", hpos)
+                let .Some(hat) = hfound else { break }
+                let q = hat + 5
+                if q < tag.len() {
+                    let b = tag.byte(q)
+                    if b == '"' || b == '\'' {
+                        let close_opt = html_find_byte(tag, b, q + 1)
+                        if close_opt is .Some(close) {
+                            let content = tag[q + 1..close].clone()
+                            if content.len() > 4 && lower_ascii(content).ends_with(".css") {
+                                if a11y_css_name_from_href(content) is .Some(name) {
+                                    out.push(name)
+                                }
+                            }
+                            hpos = close + 1
+                            continue
+                        }
+                    }
+                }
+                hpos = hat + 1
+            }
+            pos = gt + 1
+            continue
+        }
+        pos = at + 1
+    }
+    out
+}
+
+priv fn a11y_discover_themes(css_dir: str, tpl_dir: str) -> (Vec<ThemeInfo>, Vec<str>) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let names: Vec<str> = []
+    for f in std.sys.Fs.list(tpl_dir)? {
+        if f.name.ends_with(".html") { names.push(f.name.clone()) }
+    }
+    names.sort_by(|a: str, b: str| -> std.Ordering { std.text.cmp(a, b) })
+    let themes: Vec<ThemeInfo> = []
+    let skipped: Vec<str> = []
+    for fname in names {
+        let .Some(html) = audit_read_lossy("$tpl_dir/$fname") else {
+            fail error("cannot read template: $tpl_dir/$fname")
+        }
+        let css_names = a11y_template_css_names(html)
+        if css_names.is_empty() {
+            skipped.push(fname.clone())
+            continue
+        }
+        let entry = std.path.join(css_dir, css_names[0].clone())
+        let chain = css_resolve_chain(entry)
+        if chain.is_empty() {
+            skipped.push(fname.clone())
+            continue
+        }
+        let reals: Vec<str> = []
+        for p in chain { reals.push(audit_resolve(p) ?? p.clone()) }
+        let key = std.text.join(reals, "\n")
+        let found = for i in 0..themes.len() {
+            if themes[i].key == key {
+                themes[i].templates.push(fname.clone())
+                break true
+            }
+        } else { false }
+        if !found {
+            themes.push(ThemeInfo { key: move key, entry: move entry, chain: move chain, templates: [fname.clone()] })
+        }
+    }
+    themes.sort_by(|a: ThemeInfo, b: ThemeInfo| -> std.Ordering { std.text.cmp(a.entry, b.entry) })
+    (themes, skipped)
+}
+
+priv fn a11y_build_report(themes: Vec<ThemeInfo>, move skipped: Vec<str>, css_dir: str) -> A11yReport needs { std.sys.Fs } {
+    let results: Vec<ThemeResult> = []
+    let pass_count: u64 = 0
+    let warn_count: u64 = 0
+    let fail_count: u64 = 0
+    for info in themes {
+        let t = a11y_audit_theme(info, css_dir)
+        if t.verdict == "PASS" { pass_count += 1 }
+        else if t.verdict == "WARN" { warn_count += 1 }
+        else { fail_count += 1 }
+        results.push(t)
+    }
+    A11yReport { themes: move results, skipped: skipped, pass_count: pass_count, warn_count: warn_count, fail_count: fail_count }
+}
+
+priv fn a11y_markers(report: A11yReport) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in report.themes {
+        let fails: Vec<str> = []
+        let warns: Vec<str> = []
+        for s in t.scopes {
+            for p in s.pairs {
+                let ratio_part = if p.skip { "token missing" } else { "${p.ratio_text}:1" }
+                let item = "${t.css} [${s.label}]: ${p.label} ($ratio_part)"
+                if p.verdict == "FAIL" { fails.push(item) }
+                else if p.verdict == "WARN" { warns.push(item) }
+            }
+            if s.focus.verdict == "FAIL" {
+                fails.push("${t.css} [${s.label}]: focus states failing")
+            } else if s.focus.verdict == "WARN" {
+                warns.push("${t.css} [${s.label}]: focus warning")
+            }
+            if s.narrow.verdict == "FAIL" {
+                fails.push("${t.css} [${s.label}]: no wide-table/code legibility strategy")
+            } else if s.narrow.verdict == "WARN" {
+                warns.push("${t.css} [${s.label}]: wide table/code legibility gaps")
+            }
+        }
+        for p in t.inline_pairs {
+            let item = "${t.css}: ${p.selector} `${p.fg}` on `${p.bg}` (${p.ratio_text}:1)"
+            if p.verdict == "FAIL" { fails.push(item) }
+            else if p.verdict == "WARN" { warns.push(item) }
+        }
+        if t.verdict == "PASS" {
+            out.push("✓ ${t.css} — all scopes pass")
+        } else {
+            let issues: Vec<str> = []
+            for f in fails { issues.push(f.clone()) }
+            for w in warns { issues.push(w.clone()) }
+            let icon = if t.verdict == "WARN" { "⚠️" } else { "✗" }
+            out.push("$icon ${t.css} — ${issues.len()} issue(s): ${std.text.join(issues, "; ")}")
+        }
+    }
+    out
+}
+
+priv fn a11y_theme_worst_ratio(t: ThemeResult) -> (bool, f64) {
+    let has = false
+    let worst: f64 = 0.0
+    for s in t.scopes {
+        if s.has_worst {
+            if !has || s.worst < worst {
+                worst = s.worst
+                has = true
+            }
+        }
+    }
+    (has, worst)
+}
+
+priv fn a11y_theme_focus_worst(t: ThemeResult) -> str {
+    let vs: Vec<str> = []
+    for s in t.scopes { vs.push(s.focus.verdict.clone()) }
+    a11y_worst(vs)
+}
+
+priv fn a11y_theme_narrow_worst(t: ThemeResult) -> str {
+    let vs: Vec<str> = []
+    for s in t.scopes { vs.push(s.narrow.verdict.clone()) }
+    a11y_worst(vs)
+}
+
+priv fn a11y_report_text(report: A11yReport) -> str {
+    let out = "# Theme Accessibility Audit\n\n"
+    out.push("- Standard: WCAG 2.x AA contrast (4.5:1 normal text, 3.0:1 large-text floor for soft pairs)\n")
+    out.push("- Themes audited: ${report.themes.len()} (discovered from template stylesheet links)\n")
+    out.push("- Verdicts: ${report.pass_count} pass, ${report.warn_count} warn, ${report.fail_count} fail\n")
+    if !report.skipped.is_empty() {
+        out.push("- Templates without stylesheet links (skipped): ${std.text.join(report.skipped, ", ")}\n")
+    }
+    out.push("\n## Summary\n\n")
+    out.push("| Theme | Templates | Scopes | Worst ratio | Focus | Narrow | Verdict |\n")
+    out.push("| --- | --- | --- | --- | --- | --- | --- |\n")
+    for t in report.themes {
+        let tpls: Vec<str> = []
+        for x in t.templates { tpls.push("`$x`") }
+        let (has_worst, worst) = a11y_theme_worst_ratio(t)
+        let worst_text = if has_worst { "${css_ratio_text(worst)}:1" } else { "-" }
+        let focus_worst = a11y_theme_focus_worst(t)
+        let narrow_worst = a11y_theme_narrow_worst(t)
+        out.push("| `${t.css}` | ${std.text.join(tpls, ", ")} | ${t.scopes.len()} | $worst_text | $focus_worst | $narrow_worst | ${t.verdict} |\n")
+    }
+    out.push("\n## Detail\n\n")
+    for t in report.themes {
+        let chain_desc = "`${t.css}`"
+        if !t.imports.is_empty() {
+            let imps: Vec<str> = []
+            for x in t.imports { imps.push("`$x`") }
+            chain_desc.push(" <- ${std.text.join(imps, ", ")}")
+        }
+        out.push("### ${t.css} ($chain_desc)\n\n")
+        let tpls: Vec<str> = []
+        for x in t.templates { tpls.push("`$x`") }
+        out.push("Templates: ${std.text.join(tpls, ", ")}\n\n")
+        for s in t.scopes {
+            out.push("#### scope `${s.label}` — ${s.verdict}\n\n")
+            out.push("| Pair | Foreground | Background | Ratio | Threshold | Verdict | Note |\n")
+            out.push("| --- | --- | --- | --- | --- | --- | --- |\n")
+            for p in s.pairs {
+                if p.skip {
+                    out.push("| ${p.label} | - | - | - | - | ${p.verdict} | ${p.note} |\n")
+                } else {
+                    let th = ""
+                    std.text.push_f64(mut th, p.threshold, 1u8)
+                    out.push("| ${p.label} | ${p.fg} | ${p.bg} | ${p.ratio_text}:1 | ${th}:1 | ${p.verdict} | ${p.note} |\n")
+                }
+            }
+            out.push("\nFocus: **${s.focus.verdict}** — ${s.focus.note}\n\n")
+            out.push("Narrow viewport: **${s.narrow.verdict}** — ${s.narrow.note}\n\n")
+        }
+        if !t.inline_pairs.is_empty() {
+            out.push("#### hardcoded color/background pairs\n\n")
+            out.push("| Selector | Foreground | Background | Ratio | Verdict | Note |\n")
+            out.push("| --- | --- | --- | --- | --- | --- |\n")
+            for p in t.inline_pairs {
+                out.push("| `${p.selector}` | `${p.fg}` | `${p.bg}` | ${p.ratio_text}:1 | ${p.verdict} | ${p.note} |\n")
+            }
+            out.push("\n")
+        }
+    }
+    out
+}
+
+priv fn a11y_json_escape(s: str) -> str {
+    let out = ""
+    for c: u32 in s.chars() {
+        if c == 34 { out.push("\\\"") }
+        else if c == 92 { out.push("\\\\") }
+        else if c == 8 { out.push("\\b") }
+        else if c == 12 { out.push("\\f") }
+        else if c == 10 { out.push("\\n") }
+        else if c == 13 { out.push("\\r") }
+        else if c == 9 { out.push("\\t") }
+        else if c < 32 || c >= 127 {
+            let hex = "0123456789abcdef"
+            if c <= 0xFFFF {
+                out.push("\\u")
+                out.push_byte(hex.byte(((c >> 12) & 15).to_u64()) & 127)
+                out.push_byte(hex.byte(((c >> 8) & 15).to_u64()) & 127)
+                out.push_byte(hex.byte(((c >> 4) & 15).to_u64()) & 127)
+                out.push_byte(hex.byte((c & 15).to_u64()) & 127)
+            } else {
+                let v = c - 0x10000
+                let hi = 0xD800 + (v >> 10)
+                let lo = 0xDC00 + (v & 0x3FF)
+                out.push("\\u")
+                out.push_byte(hex.byte(((hi >> 12) & 15).to_u64()) & 127)
+                out.push_byte(hex.byte(((hi >> 8) & 15).to_u64()) & 127)
+                out.push_byte(hex.byte(((hi >> 4) & 15).to_u64()) & 127)
+                out.push_byte(hex.byte((hi & 15).to_u64()) & 127)
+                out.push("\\u")
+                out.push_byte(hex.byte(((lo >> 12) & 15).to_u64()) & 127)
+                out.push_byte(hex.byte(((lo >> 8) & 15).to_u64()) & 127)
+                out.push_byte(hex.byte(((lo >> 4) & 15).to_u64()) & 127)
+                out.push_byte(hex.byte((lo & 15).to_u64()) & 127)
+            }
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out
+}
+
+priv fn a11y_json_string(s: str) -> str {
+    "\"${a11y_json_escape(s)}\""
+}
+
+priv fn a11y_json_indent(mut out: str, level: u64) {
+    for i in 0..level { out.push("  ") }
+}
+
+priv fn a11y_json_f64(x: f64) -> str {
+    let s = ""
+    std.text.push_f64_shortest(mut s, x)
+    s
+}
+
+priv fn a11y_json_string_array(mut out: str, items: Vec<str>, level: u64) {
+    if items.is_empty() {
+        out.push("[]")
+        return
+    }
+    out.push("[\n")
+    for i in 0..items.len() {
+        a11y_json_indent(mut out, level + 1)
+        out.push(a11y_json_string(items[i]))
+        if i + 1 < items.len() { out.push(",") }
+        out.push("\n")
+    }
+    a11y_json_indent(mut out, level)
+    out.push("]")
+}
+
+priv fn a11y_json_pair(mut out: str, p: ColorPair, level: u64) {
+    out.push("{\n")
+    a11y_json_indent(mut out, level + 1)
+    out.push("\"pair\": ${a11y_json_string(p.label)},\n")
+    if p.skip {
+        a11y_json_indent(mut out, level + 1)
+        out.push("\"ratio\": null,\n")
+        a11y_json_indent(mut out, level + 1)
+        out.push("\"verdict\": \"SKIP\",\n")
+        a11y_json_indent(mut out, level + 1)
+        out.push("\"note\": ${a11y_json_string(p.note)}\n")
+    } else {
+        a11y_json_indent(mut out, level + 1)
+        out.push("\"fg\": ${a11y_json_string(p.fg)},\n")
+        a11y_json_indent(mut out, level + 1)
+        out.push("\"bg\": ${a11y_json_string(p.bg)},\n")
+        a11y_json_indent(mut out, level + 1)
+        out.push("\"ratio\": ${a11y_json_f64(p.ratio)},\n")
+        a11y_json_indent(mut out, level + 1)
+        out.push("\"threshold\": ${a11y_json_f64(p.threshold)},\n")
+        a11y_json_indent(mut out, level + 1)
+        out.push("\"verdict\": ${a11y_json_string(p.verdict)},\n")
+        a11y_json_indent(mut out, level + 1)
+        out.push("\"note\": ${a11y_json_string(p.note)}\n")
+    }
+    a11y_json_indent(mut out, level)
+    out.push("}")
+}
+
+priv fn a11y_json_focus(mut out: str, f: FocusResult, level: u64) {
+    out.push("{\n")
+    a11y_json_indent(mut out, level + 1)
+    out.push("\"verdict\": ${a11y_json_string(f.verdict)},\n")
+    a11y_json_indent(mut out, level + 1)
+    out.push("\"note\": ${a11y_json_string(f.note)}\n")
+    a11y_json_indent(mut out, level)
+    out.push("}")
+}
+
+priv fn a11y_json_narrow(mut out: str, n: NarrowResult, level: u64) {
+    out.push("{\n")
+    a11y_json_indent(mut out, level + 1)
+    out.push("\"verdict\": ${a11y_json_string(n.verdict)},\n")
+    a11y_json_indent(mut out, level + 1)
+    out.push("\"note\": ${a11y_json_string(n.note)}\n")
+    a11y_json_indent(mut out, level)
+    out.push("}")
+}
+
+priv fn a11y_json_inline(mut out: str, p: InlinePair, level: u64) {
+    out.push("{\n")
+    a11y_json_indent(mut out, level + 1)
+    out.push("\"selector\": ${a11y_json_string(p.selector)},\n")
+    a11y_json_indent(mut out, level + 1)
+    out.push("\"fg\": ${a11y_json_string(p.fg)},\n")
+    a11y_json_indent(mut out, level + 1)
+    out.push("\"bg\": ${a11y_json_string(p.bg)},\n")
+    a11y_json_indent(mut out, level + 1)
+    out.push("\"ratio\": ${a11y_json_f64(p.ratio)},\n")
+    a11y_json_indent(mut out, level + 1)
+    out.push("\"verdict\": ${a11y_json_string(p.verdict)},\n")
+    a11y_json_indent(mut out, level + 1)
+    out.push("\"note\": ${a11y_json_string(p.note)}\n")
+    a11y_json_indent(mut out, level)
+    out.push("}")
+}
+
+priv fn a11y_json_scope(mut out: str, s: ScopeResult, level: u64) {
+    out.push("{\n")
+    a11y_json_indent(mut out, level + 1)
+    out.push("\"scope\": ${a11y_json_string(s.label)},\n")
+    a11y_json_indent(mut out, level + 1)
+    out.push("\"pairs\": ")
+    if s.pairs.is_empty() {
+        out.push("[],\n")
+    } else {
+        out.push("[\n")
+        for i in 0..s.pairs.len() {
+            a11y_json_indent(mut out, level + 2)
+            a11y_json_pair(mut out, s.pairs[i], level + 2)
+            if i + 1 < s.pairs.len() { out.push(",") }
+            out.push("\n")
+        }
+        a11y_json_indent(mut out, level + 1)
+        out.push("],\n")
+    }
+    a11y_json_indent(mut out, level + 1)
+    out.push("\"contrast_worst\": ")
+    if s.has_worst { out.push(a11y_json_f64(s.worst)) } else { out.push("null") }
+    out.push(",\n")
+    a11y_json_indent(mut out, level + 1)
+    out.push("\"focus\": ")
+    a11y_json_focus(mut out, s.focus, level + 1)
+    out.push(",\n")
+    a11y_json_indent(mut out, level + 1)
+    out.push("\"narrow\": ")
+    a11y_json_narrow(mut out, s.narrow, level + 1)
+    out.push(",\n")
+    a11y_json_indent(mut out, level + 1)
+    out.push("\"verdict\": ${a11y_json_string(s.verdict)}\n")
+    a11y_json_indent(mut out, level)
+    out.push("}")
+}
+
+priv fn a11y_json_theme(mut out: str, t: ThemeResult, level: u64) {
+    out.push("{\n")
+    a11y_json_indent(mut out, level + 1)
+    out.push("\"css\": ${a11y_json_string(t.css)},\n")
+    a11y_json_indent(mut out, level + 1)
+    out.push("\"imports\": ")
+    a11y_json_string_array(mut out, t.imports, level + 1)
+    out.push(",\n")
+    a11y_json_indent(mut out, level + 1)
+    out.push("\"templates\": ")
+    a11y_json_string_array(mut out, t.templates, level + 1)
+    out.push(",\n")
+    a11y_json_indent(mut out, level + 1)
+    out.push("\"scopes\": ")
+    if t.scopes.is_empty() {
+        out.push("[],\n")
+    } else {
+        out.push("[\n")
+        for i in 0..t.scopes.len() {
+            a11y_json_indent(mut out, level + 2)
+            a11y_json_scope(mut out, t.scopes[i], level + 2)
+            if i + 1 < t.scopes.len() { out.push(",") }
+            out.push("\n")
+        }
+        a11y_json_indent(mut out, level + 1)
+        out.push("],\n")
+    }
+    a11y_json_indent(mut out, level + 1)
+    out.push("\"inline_pairs\": ")
+    if t.inline_pairs.is_empty() {
+        out.push("[],\n")
+    } else {
+        out.push("[\n")
+        for i in 0..t.inline_pairs.len() {
+            a11y_json_indent(mut out, level + 2)
+            a11y_json_inline(mut out, t.inline_pairs[i], level + 2)
+            if i + 1 < t.inline_pairs.len() { out.push(",") }
+            out.push("\n")
+        }
+        a11y_json_indent(mut out, level + 1)
+        out.push("],\n")
+    }
+    a11y_json_indent(mut out, level + 1)
+    out.push("\"verdict\": ${a11y_json_string(t.verdict)}\n")
+    a11y_json_indent(mut out, level)
+    out.push("}")
+}
+
+priv fn a11y_json_text(report: A11yReport) -> str {
+    let out = "{\n"
+    out.push("  \"standard\": \"WCAG 2.x AA\",\n")
+    out.push("  \"aa_normal\": 4.5,\n")
+    out.push("  \"aa_large\": 3.0,\n")
+    out.push("  \"themes\": ")
+    if report.themes.is_empty() {
+        out.push("[],\n")
+    } else {
+        out.push("[\n")
+        for i in 0..report.themes.len() {
+            a11y_json_indent(mut out, 2)
+            a11y_json_theme(mut out, report.themes[i], 2)
+            if i + 1 < report.themes.len() { out.push(",") }
+            out.push("\n")
+        }
+        out.push("  ],\n")
+    }
+    out.push("  \"skipped_templates\": ")
+    a11y_json_string_array(mut out, report.skipped, 1)
+    out.push(",\n")
+    out.push("  \"summary\": {\n")
+    out.push("    \"themes\": ${report.themes.len()},\n")
+    out.push("    \"pass\": ${report.pass_count},\n")
+    out.push("    \"warn\": ${report.warn_count},\n")
+    out.push("    \"fail\": ${report.fail_count}\n")
+    out.push("  }\n")
+    out.push("}\n")
+    out
+}
+
+priv fn a11y_write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(path, text)?
+}
+
+priv fn a11y_clock_compact() -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let dt = std.time.local(std.time.Timestamp { ns: std.time.wall_ns() })?
+    std.time.format_civil(dt, "%Y%m%d_%H%M%S")
+}
+
+priv fn a11y_clock_log() -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let dt = std.time.local(std.time.Timestamp { ns: std.time.wall_ns() })?
+    std.time.format_civil(dt, "%Y-%m-%d %H:%M:%S")
+}
+
+priv fn a11y_temp_path(root: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let dir = "$root/bones/tmp"
+    std.sys.Fs.make_dir_all(dir)?
+    let ns = std.time.wall_ns()
+    let hex = std.enc.hex_32(std.crypto.sha256(std.text.show(ns)))
+    "$dir/a11y-result.${hex[0..6].clone()}"
+}
+
+priv fn a11y_command(s: Site, args: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let css_arg = ""
+    let report_arg = ""
+    let json_mode = false
+    let dry = false
+    let verbose = false
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--css-dir" {
+            if i + 1 >= args.len() { fail error("--css-dir requires an argument") }
+            css_arg = args[i + 1].clone()
+            i += 1
+        } else if a == "--report" {
+            if i + 1 >= args.len() { fail error("--report requires an argument") }
+            report_arg = args[i + 1].clone()
+            i += 1
+        } else if a == "--json" {
+            json_mode = true
+        } else if a == "--dry-run" {
+            dry = true
+        } else if a == "--verbose" {
+            verbose = true
+        } else if a == "--help" || a == "-h" || a == "--version" || a == "-v" {
+            // handled by the dispatcher before command execution
+        } else {
+            fail error("Unknown option: $a")
+        }
+        i += 1
+    }
+    let assets_dir = "${s.root}/${s.dirs.assets}"
+    let canon_assets = audit_canonical(assets_dir) ?? assets_dir.clone()
+    let raw_css = if css_arg == "" {
+        "$canon_assets/css"
+    } else if css_arg.starts_with("/") {
+        css_arg.clone()
+    } else {
+        "${s.root}/$css_arg"
+    }
+    let css_canon = audit_canonical(raw_css)
+    let .Some(css_dir) = css_canon else {
+        fail error("--css-dir must resolve under ASSETS_DIR: ")
+    }
+    if !audit_is_under(css_dir, canon_assets) {
+        fail error("--css-dir must resolve under ASSETS_DIR: $css_dir")
+    }
+    if !audit_is_dir(css_dir) {
+        fail error("Theme CSS directory does not exist: $css_dir")
+    }
+    let report_file = if report_arg == "" {
+        let stamp = a11y_clock_compact()?
+        "${s.root}/bones/reports/a11y-report-$stamp.md"
+    } else if report_arg.starts_with("/") {
+        report_arg.clone()
+    } else {
+        "${s.root}/$report_arg"
+    }
+    let tpl_dir = "${s.root}/${s.dirs.themes}"
+    let (themes, skipped) = a11y_discover_themes(css_dir, tpl_dir)?
+    let report = a11y_build_report(themes, move skipped, css_dir)
+    let markers = a11y_markers(report)
+    let out = ""
+    let show_logs = verbose || dry
+    let log_ts = a11y_clock_log()?
+    if json_mode {
+        let json_text = a11y_json_text(report)
+        out.push(json_text)
+        if show_logs {
+            out.push("[$log_ts] [INFO] Accessibility audit JSON emitted: ${report.fail_count} theme(s) failing\n")
+        }
+    } else if dry {
+        let temp = a11y_temp_path(s.root)?
+        let report_text = a11y_report_text(report)
+        a11y_write(temp, report_text)?
+        for m in markers { out.push("$m\n") }
+        if show_logs {
+            out.push("[$log_ts] [DRY-RUN] Would write accessibility report to $report_file\n")
+        }
+        out.push("📄 Accessibility audit preview written to $temp (dry-run; removed with next tmp clean)\n")
+    } else {
+        let report_text = a11y_report_text(report)
+        a11y_write(report_file, report_text)?
+        for m in markers { out.push("$m\n") }
+        if show_logs {
+            out.push("[$log_ts] [INFO] Accessibility report written to $report_file\n")
+        }
+        if report.fail_count == 0 && report.warn_count == 0 {
+            out.push("✓ a11y: all ${report.themes.len()} themes pass WCAG AA contrast, focus, and legibility checks\n")
+        } else if report.fail_count == 0 {
+            out.push("⚠️ a11y: no failures, ${report.warn_count} theme(s) with warnings — see $report_file\n")
+        } else {
+            out.push("✗ a11y: ${report.fail_count} theme(s) failing — see $report_file\n")
+        }
+    }
+    let code: u8 = if report.fail_count == 0 { 0 } else { 1 }
+    Outcome { text: move out, code: code }
+}

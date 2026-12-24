@@ -14,12 +14,16 @@ priv fn top_help(version: str) -> str {
     out.push("  preflight   Report native renderer availability and compatibility\n")
     out.push("  status      Display environment health status reports\n")
     out.push("  render      Convert Markdown content into HTML with the native renderer\n")
-    out.push("  assets      Mirror assets and generate a checksum manifest\n\n")
+    out.push("  assets      Mirror assets and generate a checksum manifest\n")
+    out.push("  links       Audit rendered HTML links and local asset references\n")
+    out.push("  a11y        Audit theme accessibility: contrast, focus states, legibility\n\n")
     out.push("Examples:\n")
     out.push("  rotkeeper-blood preflight\n")
     out.push("  rotkeeper-blood status --short\n")
     out.push("  rotkeeper-blood render --dry-run\n")
-    out.push("  rotkeeper-blood assets\n\n")
+    out.push("  rotkeeper-blood assets\n")
+    out.push("  rotkeeper-blood links --verbose\n")
+    out.push("  rotkeeper-blood a11y --json\n\n")
     out.push("Exit codes:\n  0    Success\n  1    Unknown command or ritual failure\n")
     out
 }
@@ -94,11 +98,53 @@ priv fn assets_help(version: str) -> str {
     out
 }
 
+priv fn links_help(version: str) -> str {
+    let out = "rotkeeper-blood links — Audit rendered HTML links and local asset references (v$version)\n\n"
+    out.push("Usage:\n  rotkeeper-blood links [options]\n\n")
+    out.push("Description:\n  Audits rendered output for broken internal links, same/cross-page HTML\n  anchors, and missing local assets (including linked stylesheets).\n  Writes a markdown report under bones/reports/.\n\n")
+    out.push("Options:\n")
+    out.push("  --root DIR       Rendered directory to scan; defaults to output/\n")
+    out.push("  --report FILE    Report destination; defaults to bones/reports/link-report-*.md\n")
+    out.push("  --json           Emit machine-readable JSON to stdout (failures with line+excerpt)\n")
+    out.push("  --fix-hint       Show suggested fixes for each failure (no auto-fix)\n")
+    out.push("  --dry-run        Scan without writing a report\n")
+    out.push("  --verbose        Show detailed logs (line numbers + excerpts)\n")
+    out.push("  --help, -h       Show this help message and exit\n")
+    out.push("  --version, -v    Show script version and quit\n\n")
+    out.push("Examples:\n")
+    out.push("  rotkeeper-blood links                     # Audit and write report\n")
+    out.push("  rotkeeper-blood links --fix-hint          # Audit with per-failure hints\n")
+    out.push("  rotkeeper-blood links --json | jq .       # Machine-readable output\n\n")
+    out.push("Exit codes:\n  0    No broken links or missing assets found\n  1    Broken references found, or audit error\n")
+    out
+}
+
+priv fn a11y_help(version: str) -> str {
+    let out = "rotkeeper-blood a11y — Theme accessibility audit (v$version)\n\n"
+    out.push("Usage:\n  rotkeeper-blood a11y [options]\n\n")
+    out.push("Description:\n  Audits every theme stylesheet reachable from bones/templates/*.html:\n    1. WCAG 2.x contrast ratios for semantic color pairs (body text on\n       page background and surface, code text on code background,\n       secondary text and accent links on the page background) across\n       every palette scope the stylesheet declares: default,\n       prefers-color-scheme: dark overrides, and opt-in .palette-*\n       terminal variants.\n    2. Focus states for interactive elements (:focus / :focus-visible\n       rules that paint a visible indicator).\n    3. Narrow-viewport legibility spot-checks for wide tables and code\n       blocks (overflow-x or pre-wrap strategy).\n  Results are recorded per theme under bones/reports/.\n\n")
+    out.push("Options:\n")
+    out.push("  --css-dir DIR    Theme CSS directory; defaults to ASSETS_DIR/css\n")
+    out.push("  --report FILE    Report destination; defaults to bones/reports/a11y-report-*.md\n")
+    out.push("  --json           Emit machine-readable JSON instead of the markdown report\n")
+    out.push("  --dry-run        Run the audit without writing the report\n")
+    out.push("  --verbose        Show detailed log output\n")
+    out.push("  --help, -h       Show this help message and exit\n")
+    out.push("  --version, -v    Show script version and quit\n\n")
+    out.push("Examples:\n")
+    out.push("  rotkeeper-blood a11y                    # Audit all themes, write reports\n")
+    out.push("  rotkeeper-blood a11y --json             # Machine-readable findings\n\n")
+    out.push("Exit codes:\n  0    All themes pass\n  1    One or more themes fail, or audit error\n")
+    out
+}
+
 priv fn command_help(cmd: str, version: str) -> str {
     if cmd == "status" { return status_help() }
     if cmd == "preflight" { return preflight_help(version) }
     if cmd == "render" { return render_help(version) }
     if cmd == "assets" { return assets_help(version) }
+    if cmd == "links" { return links_help(version) }
+    if cmd == "a11y" { return a11y_help(version) }
     top_help(version)
 }
 
@@ -136,8 +182,8 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sy
     if cmd == "reseed" {
         return Outcome { text: "ERROR: The 'reseed' command has been permanently removed. Rotkeeper initialization is now non-destructive and layout-driven.\n", code: 1 }
     }
-    if cmd != "status" && cmd != "preflight" && cmd != "render" && cmd != "assets" {
-        if cmd == "init" || cmd == "new" || cmd == "pack" || cmd == "release" || cmd == "bump" || cmd == "test" || cmd == "smoke" || cmd == "scan" || cmd == "autopsy" || cmd == "glue" || cmd == "links" || cmd == "a11y" || cmd == "showcase" || cmd == "dip" || cmd == "book" {
+    if cmd != "status" && cmd != "preflight" && cmd != "render" && cmd != "assets" && cmd != "links" && cmd != "a11y" {
+        if cmd == "init" || cmd == "new" || cmd == "pack" || cmd == "release" || cmd == "bump" || cmd == "test" || cmd == "smoke" || cmd == "scan" || cmd == "autopsy" || cmd == "glue" || cmd == "showcase" || cmd == "dip" || cmd == "book" {
             fail error("The '$cmd' command is not implemented in rotkeeper-blood yet.")
         }
         fail error("Unknown command: $cmd\n       Run: rotkeeper-blood help  (lists all commands)")
@@ -151,6 +197,12 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sy
     }
     if want_version { return Outcome { text: command_version(cmd, cli_version()), code: 0 } }
     if want_help { return Outcome { text: command_help(cmd, cli_version()), code: 0 } }
+    if cmd == "links" || cmd == "a11y" {
+        let root = discover()?
+        let s = load_site(root, false, false, false)?
+        if cmd == "links" { return links_command(s, args)? }
+        return a11y_command(s, args)?
+    }
     let dry = false
     let verbose = false
     let quiet = false

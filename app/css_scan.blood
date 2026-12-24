@@ -1,0 +1,835 @@
+namespace rk
+
+priv struct FocusResult {
+    priv verdict: str,
+    priv note: str,
+}
+
+priv struct NarrowResult {
+    priv verdict: str,
+    priv note: str,
+}
+
+priv struct InlinePair {
+    priv selector: str,
+    priv fg: str,
+    priv bg: str,
+    priv ratio: f64,
+    priv ratio_text: str,
+    priv verdict: str,
+    priv note: str,
+}
+
+priv fn css_word_at(s: str, at: u64) -> bool {
+    if at >= s.len() { return false }
+    py_word_char(std.text.decode_char(s, at).c)
+}
+
+priv fn css_skip_ws(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() {
+        let l = py_ws_len(s, i)
+        if l == 0 { break }
+        i += l
+    }
+    i
+}
+
+priv fn css_find_ci(s: str, needle: str, from: u64) -> Option<u64> {
+    if needle == "" { return .Some(from) }
+    if from >= s.len() || needle.len() > s.len() { return .None }
+    let last = s.len() - needle.len()
+    let i = from
+    while i <= last {
+        if html_ends_at_ci(s, i, needle) { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn css_strip_comments(css: str) -> str {
+    if !css.contains("/*") { return css.clone() }
+    let out = ""
+    let i: u64 = 0
+    let n = css.len()
+    while i < n {
+        let open = html_find_sub(css, "/*", i)
+        let .Some(at) = open else {
+            out.push(css[i..n].clone())
+            break
+        }
+        out.push(css[i..at].clone())
+        let close = html_find_sub(css, "*/", at + 2)
+        let .Some(end) = close else {
+            out.push(css[at..n].clone())
+            break
+        }
+        i = end + 2
+    }
+    out
+}
+
+priv fn css_norm_hex(hexv: str) -> str {
+    let h = lower_ascii(hexv)
+    if h.len() == 4 {
+        let out = "#"
+        for i in 1..4 {
+            let b = h.byte(i) & 127
+            out.push_byte(b)
+            out.push_byte(b)
+        }
+        return out
+    }
+    h
+}
+
+priv fn css_find_hex(s: str) -> Option<str> {
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        if s.byte(i) == '#' {
+            let ok6 = i + 6 < n
+            if ok6 {
+                let good = for k in 1..7 {
+                    if hex_val(s.byte(i + k)) < 0 { break false }
+                } else { true }
+                if good {
+                    let after = i + 7
+                    if after >= n || !css_word_at(s, after) {
+                        return .Some(css_norm_hex(s[i..i + 7].clone()))
+                    }
+                }
+            }
+            let ok3 = i + 3 < n
+            if ok3 {
+                let good = for k in 1..4 {
+                    if hex_val(s.byte(i + k)) < 0 { break false }
+                } else { true }
+                if good {
+                    let after = i + 4
+                    if after >= n || !css_word_at(s, after) {
+                        return .Some(css_norm_hex(s[i..i + 4].clone()))
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn css_parse_vars(body: str) -> Map<str, str> {
+    let found: Map<str, str> = Map.new()
+    let i: u64 = 0
+    let n = body.len()
+    while i < n {
+        let open = html_find_sub(body, "--", i)
+        let .Some(at) = open else { break }
+        let j = at + 2
+        let k = j
+        while k < n {
+            let b = body.byte(k)
+            if ascii_alnum(b) || b == '-' { k += 1 } else { break }
+        }
+        if k == j {
+            i = at + 1
+            continue
+        }
+        let name = lower_ascii(body[at..k].clone())
+        let colon = css_skip_ws(body, k)
+        if colon >= n || body.byte(colon) != ':' {
+            i = at + 1
+            continue
+        }
+        let val_start = css_skip_ws(body, colon + 1)
+        let semi = html_find_byte(body, ';', val_start)
+        let val_end = if semi is .Some(s) { s } else { n }
+        if val_end == val_start {
+            i = at + 1
+            continue
+        }
+        let val = body[val_start..val_end].clone()
+        if css_find_hex(val) is .Some(hex) {
+            found.insert(name, hex)
+        }
+        i = val_end
+    }
+    found
+}
+
+priv fn css_merge_into(mut dst: Map<str, str>, src: Map<str, str>) {
+    for k in src.keys_view() {
+        let v = src.get(k) ?? ""
+        dst.insert(k.clone(), v)
+    }
+}
+
+priv fn css_root_blocks(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let found = html_find_sub(s, ":root", i)
+        let .Some(at) = found else { break }
+        let brace = css_skip_ws(s, at + 5)
+        if brace < n && s.byte(brace) == '{' {
+            let j = brace + 1
+            let closed = false
+            let close: u64 = 0
+            while j < n {
+                let b = s.byte(j)
+                if b == '{' { break }
+                if b == '}' { closed = true; close = j; break }
+                j += 1
+            }
+            if closed {
+                out.push(s[brace + 1..close].clone())
+                i = close + 1
+                continue
+            }
+        }
+        i = at + 1
+    }
+    out
+}
+
+priv fn css_palette_blocks(s: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let found = html_find_sub(s, ".palette-", i)
+        let .Some(dot) = found else { break }
+        let name_start = dot + 1
+        let j = name_start
+        while j < n {
+            let b = s.byte(j)
+            if ascii_alnum(b) || b == '_' || b == '-' { j += 1 } else { break }
+        }
+        if j <= name_start + 8 {
+            i = dot + 1
+            continue
+        }
+        let name = s[name_start..j].clone()
+        let brace = css_skip_ws(s, j)
+        if brace < n && s.byte(brace) == '{' {
+            let k = brace + 1
+            let closed = false
+            let close: u64 = 0
+            while k < n {
+                let b = s.byte(k)
+                if b == '{' { break }
+                if b == '}' { closed = true; close = k; break }
+                k += 1
+            }
+            if closed {
+                out.push((name, s[brace + 1..close].clone()))
+                i = close + 1
+                continue
+            }
+        }
+        i = dot + 1
+    }
+    out
+}
+
+priv fn css_media_blocks(s: str) -> (Vec<(str, str)>, str) {
+    let matches: Vec<(str, str)> = []
+    let plain = ""
+    let pos: u64 = 0
+    let search: u64 = 0
+    let n = s.len()
+    while true {
+        let found = html_find_sub(s, "@media", search)
+        let .Some(at) = found else {
+            plain.push(s[pos..n].clone())
+            break
+        }
+        let brace_opt = html_find_byte(s, '{', at + 6)
+        let .Some(brace) = brace_opt else {
+            plain.push(s[pos..n].clone())
+            break
+        }
+        let j = brace + 1
+        let depth: u64 = 0
+        let close: Option<u64> = .None
+        let bad = false
+        while j < n {
+            let c = s.byte(j)
+            if c == '{' {
+                if depth == 0 {
+                    depth = 1
+                    j += 1
+                    continue
+                }
+                bad = true
+                break
+            }
+            if c == '}' {
+                if depth == 1 {
+                    depth = 0
+                    j += 1
+                    continue
+                }
+                close = .Some(j)
+                break
+            }
+            j += 1
+        }
+        if bad || close is .None {
+            plain.push(s[pos..at + 6].clone())
+            pos = at + 6
+            search = at + 6
+            continue
+        }
+        let cpos = close ?? 0
+        let guard = s[at + 6..brace].clone()
+        let body = s[brace + 1..cpos].clone()
+        matches.push((guard, body))
+        plain.push(s[pos..at].clone())
+        pos = cpos + 1
+        search = pos
+    }
+    (matches, plain)
+}
+
+priv fn css_parse_scopes(full_css: str) -> (Map<str, str>, Map<str, str>, Map<str, Map<str, str>>) {
+    let base: Map<str, str> = Map.new()
+    let dark: Map<str, str> = Map.new()
+    let palettes: Map<str, Map<str, str>> = Map.new()
+    let (media, plain) = css_media_blocks(full_css)
+    for pair in media {
+        let guard = pair.0
+        let body = pair.1
+        if guard.contains("prefers-color-scheme") && guard.contains("dark") {
+            for rb in css_root_blocks(body) {
+                let vars = css_parse_vars(rb)
+                css_merge_into(mut dark, vars)
+            }
+        }
+    }
+    for rb in css_root_blocks(plain) {
+        let vars = css_parse_vars(rb)
+        css_merge_into(mut base, vars)
+    }
+    for pair in css_palette_blocks(plain) {
+        let name = pair.0
+        let body = pair.1
+        let vars = css_parse_vars(body)
+        let existing: Map<str, str> = palettes.get(name) ?? Map.new()
+        css_merge_into(mut existing, vars)
+        palettes.insert(name.clone(), move existing)
+    }
+    (base, dark, palettes)
+}
+
+priv fn css_find_imports(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        let found = html_find_sub(text, "@import", i)
+        let .Some(at) = found else { break }
+        let mut_pos = at + 7
+        if mut_pos >= n || py_ws_len(text, mut_pos) == 0 {
+            i = at + 1
+            continue
+        }
+        let k = css_skip_ws(text, mut_pos)
+        if !html_starts_at(text, k, "url(") {
+            i = at + 1
+            continue
+        }
+        let v = css_skip_ws(text, k + 4)
+        let quote: u8 = if v < n && (text.byte(v) == '"' || text.byte(v) == '\'') { text.byte(v) } else { 0 }
+        let cap_start = if quote != 0 { v + 1 } else { v }
+        let j = cap_start
+        while j < n {
+            let b = text.byte(j)
+            if b == '"' || b == '\'' || b == ')' { break }
+            j += 1
+        }
+        if j == cap_start {
+            i = at + 1
+            continue
+        }
+        let cap = text[cap_start..j].clone()
+        let after_quote = if j < n && (text.byte(j) == '"' || text.byte(j) == '\'') { j + 1 } else { j }
+        let close = css_skip_ws(text, after_quote)
+        if close < n && text.byte(close) == ')' {
+            out.push(cap)
+            i = close + 1
+            continue
+        }
+        i = at + 1
+    }
+    out
+}
+
+priv struct ChainState {
+    priv ordered: Vec<str>,
+    priv seen: Set<str>,
+}
+
+priv fn css_chain_visit(path: str, mut st: ChainState) needs { std.sys.Fs } {
+    let norm = std.path.normalize(path)
+    let real = audit_resolve(norm) ?? norm
+    if st.seen.contains(real) { return }
+    if !audit_is_file(norm) { return }
+    let _ = st.seen.insert(real)
+    let .Some(raw) = audit_read_lossy(norm) else { return }
+    let text = css_strip_comments(raw)
+    let imports = css_find_imports(text)
+    let dir = std.path.parent(norm) ?? ""
+    for target in imports {
+        let t = html_strip_ws(target)
+        if t == "" { continue }
+        let child = if t.starts_with("/") {
+            t.clone()
+        } else if dir == "" {
+            t.clone()
+        } else {
+            std.path.join(dir, t)
+        }
+        css_chain_visit(child, mut st)
+    }
+    st.ordered.push(norm)
+}
+
+priv fn css_resolve_chain(start: str) -> Vec<str> needs { std.sys.Fs } {
+    let st = ChainState { ordered: [], seen: Set.new() }
+    css_chain_visit(start, mut st)
+    st.ordered
+}
+
+priv fn css_rules(css: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let n = css.len()
+    let i: u64 = 0
+    while i < n {
+        if css.byte(i) == '{' {
+            let start = i
+            while start > 0 {
+                let b = css.byte(start - 1)
+                if b == '{' || b == '}' { break }
+                start -= 1
+            }
+            if start < i {
+                let j = i + 1
+                let closed = false
+                let close: u64 = 0
+                while j < n {
+                    let b = css.byte(j)
+                    if b == '{' { break }
+                    if b == '}' { closed = true; close = j; break }
+                    j += 1
+                }
+                if closed {
+                    out.push((css[start..i].clone(), css[i + 1..close].clone()))
+                    i = close + 1
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn css_focus_rules(css: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for pair in css_rules(css) {
+        if pair.0.contains(":focus") { out.push((pair.0.clone(), pair.1.clone())) }
+    }
+    out
+}
+
+priv fn css_body_has_painted(body: str) -> bool {
+    let words: Vec<str> = ["outline", "box-shadow", "background", "border", "text-decoration", "color"]
+    for w in words {
+        let i: u64 = 0
+        while i < body.len() {
+            let found = html_find_sub(body, w, i)
+            let .Some(at) = found else { break }
+            let after = css_skip_ws(body, at + w.len())
+            if after < body.len() && body.byte(after) == ':' { return true }
+            i = at + 1
+        }
+    }
+    false
+}
+
+priv fn css_outline_none(body: str) -> bool {
+    let i: u64 = 0
+    while i < body.len() {
+        let found = html_find_sub(body, "outline", i)
+        let .Some(at) = found else { break }
+        let colon = css_skip_ws(body, at + 7)
+        if colon < body.len() && body.byte(colon) == ':' {
+            let v = css_skip_ws(body, colon + 1)
+            let is_none = html_starts_at(body, v, "none")
+            let is_zero = v < body.len() && body.byte(v) == '0'
+            if is_none || is_zero {
+                let after = if is_none { v + 4 } else { v + 1 }
+                let end = css_skip_ws(body, after)
+                if end >= body.len() || body.byte(end) == ';' { return true }
+            }
+        }
+        i = at + 1
+    }
+    false
+}
+
+priv fn css_outline_other(body: str) -> bool {
+    let i: u64 = 0
+    while i < body.len() {
+        let found = html_find_sub(body, "outline", i)
+        let .Some(at) = found else { break }
+        let mut_pos = at + 7
+        if html_starts_at(body, mut_pos, "-color") { mut_pos += 6 }
+        else if html_starts_at(body, mut_pos, "-width") { mut_pos += 6 }
+        else if html_starts_at(body, mut_pos, "-style") { mut_pos += 6 }
+        let colon = css_skip_ws(body, mut_pos)
+        if colon < body.len() && body.byte(colon) == ':' {
+            let p = colon + 1
+            if p < body.len() {
+                let b = body.byte(p)
+                if py_ws_len(body, p) > 0 { return true }
+                if b != ';' {
+                    let none_boundary = html_starts_at(body, p, "none") && (p + 4 >= body.len() || !css_word_at(body, p + 4))
+                    let zero_boundary = b == '0' && (p + 1 >= body.len() || !css_word_at(body, p + 1))
+                    if !none_boundary && !zero_boundary { return true }
+                }
+            }
+        }
+        i = at + 1
+    }
+    false
+}
+
+priv fn css_focus_audit(css: str) -> FocusResult {
+    if !css.contains(":focus") {
+        return FocusResult { verdict: "FAIL", note: "no :focus rules found for interactive elements" }
+    }
+    let rules = css_focus_rules(css)
+    let painted: u64 = 0
+    for pair in rules {
+        if css_body_has_painted(pair.1) { painted += 1 }
+    }
+    if painted == 0 {
+        return FocusResult { verdict: "FAIL", note: ":focus rules exist but none paints a visible indicator" }
+    }
+    let kill = for pair in rules {
+        if css_outline_none(pair.1) && !css_outline_other(pair.1) { break true }
+    } else { false }
+    let fv = css.contains(":focus-visible")
+    if kill && !fv {
+        return FocusResult { verdict: "WARN", note: "outline suppressed without a :focus-visible replacement" }
+    }
+    let detail = "$painted focus rule(s)"
+    if fv { detail.push("; :focus-visible present") }
+    FocusResult { verdict: "PASS", note: move detail }
+}
+
+priv fn css_overflow_x(body: str) -> bool {
+    let i: u64 = 0
+    while i < body.len() {
+        let found = html_find_sub(body, "overflow-x", i)
+        let .Some(at) = found else { break }
+        let colon = css_skip_ws(body, at + 10)
+        if colon < body.len() && body.byte(colon) == ':' {
+            let v = css_skip_ws(body, colon + 1)
+            if html_starts_at(body, v, "auto") || html_starts_at(body, v, "scroll") { return true }
+        }
+        i = at + 1
+    }
+    false
+}
+
+priv fn css_table_selector(sel: str) -> bool {
+    let i: u64 = 0
+    while i < sel.len() {
+        let found = html_find_sub(sel, "table", i)
+        let .Some(at) = found else { break }
+        let before_ok = at == 0 || py_ws_before(sel, at) || sel.byte(at - 1) == ','
+        let after = at + 5
+        let after_ok = after >= sel.len() || py_ws_at(sel, after) || sel.byte(after) == ',' || sel.byte(after) == '.' || sel.byte(after) == ':' || sel.byte(after) == '{' || sel.byte(after) == '['
+        if before_ok && after_ok { return true }
+        i = at + 1
+    }
+    false
+}
+
+priv fn css_has_wrap(css: str) -> bool {
+    let i: u64 = 0
+    let n = css.len()
+    while i < n {
+        let mut_pos = i
+        let matched = false
+        if html_starts_at(css, i, "pre") { mut_pos = i + 3; matched = true }
+        else if html_starts_at(css, i, "code") { mut_pos = i + 4; matched = true }
+        if matched {
+            let j = mut_pos
+            while j < n {
+                let b = css.byte(j)
+                if b == '{' || b == '}' || b == ',' { break }
+                j += 1
+            }
+            if j < n && css.byte(j) == '{' {
+                let k = j + 1
+                let closed = false
+                let close: u64 = 0
+                while k < n {
+                    let b = css.byte(k)
+                    if b == '{' { break }
+                    if b == '}' { closed = true; close = k; break }
+                    k += 1
+                }
+                if closed {
+                    let body = css[j + 1..close]
+                    let p: u64 = 0
+                    while p < body.len() {
+                        let found = html_find_sub(body, "white-space", p)
+                        let .Some(at) = found else { break }
+                        let colon = css_skip_ws(body, at + 11)
+                        if colon < body.len() && body.byte(colon) == ':' {
+                            let v = css_skip_ws(body, colon + 1)
+                            if html_starts_at(body, v, "pre-wrap") || html_starts_at(body, v, "break-spaces") { return true }
+                        }
+                        p = at + 1
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn css_count_media_max_width(css: str) -> u64 {
+    let count: u64 = 0
+    let i: u64 = 0
+    let n = css.len()
+    while i < n {
+        let found = html_find_sub(css, "@media", i)
+        let .Some(at) = found else { break }
+        let brace = html_find_byte(css, '{', at + 6)
+        let end = if brace is .Some(b) { b } else { n }
+        let guard = css[at + 6..end]
+        let last_end: Option<u64> = .None
+        let p: u64 = 0
+        while p < guard.len() {
+            let hit = html_find_sub(guard, "max-width", p)
+            let .Some(h) = hit else { break }
+            last_end = .Some(h + 9)
+            p = h + 1
+        }
+        if last_end is .Some(le) {
+            count += 1
+            i = at + 6 + le
+        } else {
+            i = at + 1
+        }
+    }
+    count
+}
+
+priv fn css_narrow_audit(css: str) -> NarrowResult {
+    let table_ovf = false
+    let pre_ovf = false
+    let wrap = false
+    for pair in css_rules(css) {
+        let sel = pair.0
+        let body = pair.1
+        if css_overflow_x(body) {
+            if css_table_selector(sel) { table_ovf = true }
+            if sel.contains("pre") { pre_ovf = true }
+        }
+    }
+    wrap = css_has_wrap(css)
+    let narrow_media = css_count_media_max_width(css)
+    let notes: Vec<str> = []
+    let verdict = "PASS"
+    if !(table_ovf || pre_ovf || wrap) {
+        verdict = "FAIL"
+        notes.push("no overflow-x or pre-wrap strategy for wide tables/code")
+    } else {
+        if !table_ovf {
+            notes.push("wide tables lack an overflow-x strategy")
+            verdict = "WARN"
+        }
+        if !(pre_ovf || wrap) {
+            notes.push("code blocks lack an overflow-x/pre-wrap strategy")
+            verdict = "WARN"
+        }
+    }
+    let q = if narrow_media == 1 { "y" } else { "ies" }
+    notes.push("$narrow_media max-width media quer$q")
+    NarrowResult { verdict: move verdict, note: std.text.join(notes, "; ") }
+}
+
+priv fn css_lin_channel(c: f64) -> f64 {
+    let v = c / 255.0
+    if v <= 0.03928 { return v / 12.92 }
+    std.f64.pow((v + 0.055) / 1.055, 2.4)
+}
+
+priv fn css_luminance(hexv: str) -> f64 {
+    let r = (hex_val(hexv.byte(1)) * 16 + hex_val(hexv.byte(2))).to_f64()
+    let g = (hex_val(hexv.byte(3)) * 16 + hex_val(hexv.byte(4))).to_f64()
+    let b = (hex_val(hexv.byte(5)) * 16 + hex_val(hexv.byte(6))).to_f64()
+    0.2126 * css_lin_channel(r) + 0.7152 * css_lin_channel(g) + 0.0722 * css_lin_channel(b)
+}
+
+priv fn css_contrast(a: str, b: str) -> f64 {
+    let la = css_luminance(a)
+    let lb = css_luminance(b)
+    let hi = if la > lb { la } else { lb }
+    let lo = if la > lb { lb } else { la }
+    (hi + 0.05) / (lo + 0.05)
+}
+
+priv fn css_ratio_text(x: f64) -> str {
+    let s = ""
+    std.text.push_f64_ties_even(mut s, x, 2u8)
+    s
+}
+
+priv fn css_ratio_value(x: f64) -> f64 {
+    let s = css_ratio_text(x)
+    std.num.parse_f64(s) ?? 0.0
+}
+
+priv fn css_verdict_for(ratio: f64, hard: bool) -> str {
+    if ratio >= 4.5 { return "PASS" }
+    if hard { return "FAIL" }
+    if ratio >= 3.0 { return "WARN" }
+    "FAIL"
+}
+
+priv fn css_find_color_decl(body: str) -> Option<str> {
+    let i: u64 = 0
+    let n = body.len()
+    while i < n {
+        let found = html_find_sub(body, "color", i)
+        let .Some(at) = found else { break }
+        let before_ok = if at == 0 {
+            true
+        } else {
+            let p = at
+            while p > 0 && py_ws_before(body, p) { p = py_prev_start(body, p, 0) }
+            p == 0 || body.byte(p - 1) == ';'
+        }
+        if before_ok {
+            let colon = css_skip_ws(body, at + 5)
+            if colon < n && body.byte(colon) == ':' {
+                let v = css_skip_ws(body, colon + 1)
+                let hex = css_hex_at(body, v)
+                if hex is .Some(h) {
+                    let after = css_skip_ws(body, h.1)
+                    if after >= n || body.byte(after) == ';' {
+                        return .Some(h.0)
+                    }
+                }
+            }
+        }
+        i = at + 1
+    }
+    .None
+}
+
+priv fn css_find_bg_decl(body: str) -> Option<str> {
+    let i: u64 = 0
+    let n = body.len()
+    while i < n {
+        let found = html_find_sub(body, "background", i)
+        let .Some(at) = found else { break }
+        let before_ok = if at == 0 {
+            true
+        } else {
+            let p = at
+            while p > 0 && py_ws_before(body, p) { p = py_prev_start(body, p, 0) }
+            p == 0 || body.byte(p - 1) == ';'
+        }
+        if before_ok {
+            let mut_pos = at + 10
+            if html_starts_at(body, mut_pos, "-color") { mut_pos += 6 }
+            let colon = css_skip_ws(body, mut_pos)
+            if colon < n && body.byte(colon) == ':' {
+                let v = css_skip_ws(body, colon + 1)
+                let hex = css_hex_at(body, v)
+                if hex is .Some(h) {
+                    let after = css_skip_ws(body, h.1)
+                    if after >= n || body.byte(after) == ';' {
+                        return .Some(h.0)
+                    }
+                }
+            }
+        }
+        i = at + 1
+    }
+    .None
+}
+
+priv fn css_hex_at(body: str, at: u64) -> Option<(str, u64)> {
+    let n = body.len()
+    if at >= n || body.byte(at) != '#' { return .None }
+    if at + 6 < n {
+        let good = for k in 1..7 {
+            if hex_val(body.byte(at + k)) < 0 { break false }
+        } else { true }
+        if good {
+            return .Some((css_norm_hex(body[at..at + 7].clone()), at + 7))
+        }
+    }
+    if at + 3 < n {
+        let good = for k in 1..4 {
+            if hex_val(body.byte(at + k)) < 0 { break false }
+        } else { true }
+        if good {
+            return .Some((css_norm_hex(body[at..at + 4].clone()), at + 4))
+        }
+    }
+    .None
+}
+
+priv fn css_collapse_ws(s: str) -> str {
+    let out = ""
+    let pending = false
+    let started = false
+    for c: u32 in s.chars() {
+        let is_ws = py_ws(c)
+        if is_ws {
+            if started { pending = true }
+        } else {
+            if pending { out.push(" "); pending = false }
+            std.text.push_scalar(mut out, c)
+            started = true
+        }
+    }
+    out
+}
+
+priv fn css_inline_pairs(css: str) -> Vec<InlinePair> {
+    let seen: Set<str> = Set.new()
+    let results: Vec<InlinePair> = []
+    for pair in css_rules(css) {
+        let sel = html_strip_ws(pair.0)
+        if sel == "" || sel.starts_with("@") { continue }
+        let color = css_find_color_decl(pair.1)
+        let bg = css_find_bg_decl(pair.1)
+        let .Some(fg_hex) = color else { continue }
+        let .Some(bg_hex) = bg else { continue }
+        let key = "$fg_hex|$bg_hex"
+        if seen.contains(key) { continue }
+        let _ = seen.insert(key)
+        let ratio_raw = css_contrast(fg_hex, bg_hex)
+        let ratio_text = css_ratio_text(ratio_raw)
+        let ratio = css_ratio_value(ratio_raw)
+        let verdict = if ratio >= 4.5 { "PASS" } else if ratio >= 3.0 { "WARN" } else { "FAIL" }
+        let note = if ratio >= 4.5 { "" } else { "hardcoded pair below AA; verify rendered font size" }
+        let selector = html_take_chars(css_collapse_ws(sel), 60)
+        results.push(InlinePair { selector: move selector, fg: move fg_hex, bg: move bg_hex, ratio: ratio, ratio_text: move ratio_text, verdict: move verdict, note: move note })
+    }
+    results
+}

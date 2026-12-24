@@ -1,0 +1,233 @@
+namespace rk
+
+test "CSS comments, variables and scopes follow the reference regexes" {
+    assert css_strip_comments("a/*x*/b") == "ab"
+    assert css_strip_comments("a/*x") == "a/*x"
+    assert css_strip_comments("/*/ x */") == ""
+    assert css_strip_comments("/* /* */ x */") == " x */"
+    assert css_strip_comments("/**/") == ""
+    assert css_strip_comments("/*a*//*b*/") == ""
+    assert css_strip_comments("a/*\n*/b") == "ab"
+    let m = css_parse_vars("--bg: #fff; --text : #000 ; --muted: rgb(0,0,0) #abc; --accent: #abcd; --code-bg: #abcg; --code-text: #abc-def;")
+    assert (m.get("--bg") ?? "") == "#ffffff"
+    assert (m.get("--text") ?? "") == "#000000"
+    assert (m.get("--muted") ?? "") == "#aabbcc"
+    assert !m.contains("--accent") && !m.contains("--code-bg")
+    assert (m.get("--code-text") ?? "") == "#aabbcc"
+    let c = css_parse_vars("--BG-COLOR: #fff; --bg: #000; --bg: #123456; --a: #abcdefé; --b: #abc—; --c: #abcdef-; --d: #abc1; --e: #abcde; --f: #abcdef1; --g: #abc_ ; --h: #abc. ; --i: #abc#def;")
+    assert (c.get("--bg-color") ?? "") == "#ffffff"
+    assert (c.get("--bg") ?? "") == "#123456"
+    assert !c.contains("--a") && !c.contains("--d") && !c.contains("--e") && !c.contains("--f") && !c.contains("--g")
+    assert (c.get("--b") ?? "") == "#aabbcc"
+    assert (c.get("--c") ?? "") == "#abcdef"
+    assert (c.get("--h") ?? "") == "#aabbcc"
+    assert (c.get("--i") ?? "") == "#aabbcc"
+    let ws = css_parse_vars("--bg\u{a0}:\u{a0}#fff; --text: #000")
+    assert (ws.get("--bg") ?? "") == "#ffffff" && (ws.get("--text") ?? "") == "#000000"
+    let (base, dark, palettes) = css_parse_scopes(":root { --bg: #fff; --text: #000; } @media (prefers-color-scheme: dark) { :root { --bg: #000; } } .palette-a { --bg: #111; } .palette-b { --bg: #222; }")
+    assert (base.get("--bg") ?? "") == "#ffffff" && (base.get("--text") ?? "") == "#000000"
+    assert (dark.get("--bg") ?? "") == "#000000"
+    assert palettes.contains("palette-a") && palettes.contains("palette-b")
+    let (_, dark_case, _) = css_parse_scopes("@media (prefers-color-scheme: DARK) { :root { --bg: #000; } }")
+    assert dark_case.is_empty()
+    let (root_forms, _, _) = css_parse_scopes("html:root { --bg: #000; } :root:hover { --bg: #111; } :root\n{ --text: #222; } :root, .x { --muted: #333; }")
+    assert (root_forms.get("--bg") ?? "") == "#000000" && (root_forms.get("--text") ?? "") == "#222222"
+    assert !root_forms.contains("--muted")
+    let (_, dark_nested, _) = css_parse_scopes("@media (prefers-color-scheme: dark) { .a { color: red; } :root { --bg: #000; } }")
+    assert (dark_nested.get("--bg") ?? "") == "#000000"
+    let (media_nested, _, _) = css_parse_scopes("@media (x) { .a { color: red; } :root { --bg: #000; } }")
+    assert media_nested.is_empty()
+    let (_, _, palette_forms) = css_parse_scopes(".palette-foo, .palette-bar { --bg: #000; } .palette-foo.bar { --bg: #111; } .palette-x { --bg: #000; .y { --bg: #fff; } }")
+    assert palette_forms.contains("palette-bar") && !palette_forms.contains("palette-foo") && !palette_forms.contains("palette-x")
+    let (_, _, merged) = css_parse_scopes(".palette-a { --bg: #111; } .palette-a { --text: #222; }")
+    let pa = merged.get("palette-a") ?? Map.new()
+    assert (pa.get("--bg") ?? "") == "#111111" && (pa.get("--text") ?? "") == "#222222"
+}
+
+test "CSS import parsing matches the reference regex" {
+    assert css_find_imports("@import url(\"a.css\");") == ["a.css"]
+    assert css_find_imports("@import url('a.css');") == ["a.css"]
+    assert css_find_imports("@import url(a.css);") == ["a.css"]
+    assert css_find_imports("@import   url(  \"a.css\"  );") == ["a.css"]
+    assert css_find_imports("@import url(\"a.css\") screen;") == ["a.css"]
+    assert css_find_imports("@import url(\"a.css');") == ["a.css"]
+    assert css_find_imports("@import url(\" a.css \");") == [" a.css "]
+    assert css_find_imports("@import url();").is_empty()
+    assert css_find_imports("@import url(\"\");").is_empty()
+    assert css_find_imports("@import \"a.css\";").is_empty()
+    assert css_find_imports("@import url (\"a.css\");").is_empty()
+    assert css_find_imports("@IMPORT url(\"a.css\");").is_empty()
+    assert css_find_imports("@import url(\"a.css\"").is_empty()
+    assert css_find_imports("@import\u{a0}url(\u{a0}\"a.css\"\u{a0});") == ["a.css"]
+    let many = css_find_imports("@import url(\"a.css\"); @import url(\"b.css\");")
+    assert many.len() == 2 && many.get(0)? == "a.css" && many.get(1)? == "b.css"
+}
+
+test "focus audit matches outline kill and painted rules" {
+    assert css_focus_audit("").verdict == "FAIL"
+    assert css_focus_audit(".a:focus { display: none; }").verdict == "FAIL"
+    assert css_focus_audit(".a:focus { outline: 1px; }").verdict == "PASS"
+    assert css_focus_audit(".a:focus { outline: none; }").verdict == "PASS"
+    assert css_focus_audit(".a:focus { outline: 0; }").verdict == "PASS"
+    assert css_focus_audit(".a:focus { outline: none !important; }").verdict == "PASS"
+    assert css_focus_audit(".a:focus { outline: none; outline-width: 2px; }").verdict == "PASS"
+    assert css_focus_audit(".a:focus { outline: none; outline-color: none; }").verdict == "PASS"
+    assert css_focus_audit(".a:focus { outline: none; outline-width: 0; }").verdict == "PASS"
+    assert css_focus_audit(".a:focus { outline: none; outline-width: 0px; }").verdict == "PASS"
+    assert css_focus_audit(".a:focus { outline: none; } .a:focus-visible { outline: 2px; }").note == "2 focus rule(s); :focus-visible present"
+    assert css_focus_audit(".a:focus { outline: none; }").verdict == "PASS"
+    assert css_focus_audit(".a:focus { outline: none; content: \":focus-visible\"; }").note == "1 focus rule(s); :focus-visible present"
+    for body in ["color: red;", "background: red;", "border: 1px;", "box-shadow: 0 0 1px;", "text-decoration: underline;"] {
+        assert css_focus_audit(".a:focus { $body }").verdict == "PASS"
+    }
+    assert css_focus_audit(".a:focus { outline: none; }\u{a0}").verdict == "PASS"
+    assert css_focus_audit(".a:focus { outline:\u{a0}none\u{a0}; }").verdict == "PASS"
+}
+
+test "narrow audit matches overflow, wrap and media counting" {
+    assert css_narrow_audit("").verdict == "FAIL"
+    assert css_narrow_audit("table { overflow-x: auto; }").verdict == "WARN"
+    assert css_narrow_audit("pre { overflow-x: auto; }").verdict == "WARN"
+    assert css_narrow_audit("pre { white-space: pre-wrap; }").verdict == "WARN"
+    assert css_narrow_audit("table { overflow-x: auto; } pre { overflow-x: auto; }").verdict == "PASS"
+    assert css_narrow_audit("table { overflow-x: scroll; } pre { white-space: break-spaces; }").verdict == "PASS"
+    assert css_narrow_audit("prefix { overflow-x: auto; } table { overflow-x: auto; }").verdict == "PASS"
+    assert css_narrow_audit("table.foo { overflow-x: auto; } pre { overflow-x: auto; }").verdict == "PASS"
+    assert css_narrow_audit("tablex { overflow-x: auto; } pre { overflow-x: auto; }").verdict == "WARN"
+    assert css_narrow_audit("table-foo { overflow-x: auto; } pre { overflow-x: auto; }").verdict == "WARN"
+    assert css_narrow_audit("table:not(.x) { overflow-x: auto; } pre { overflow-x: auto; }").verdict == "PASS"
+    assert css_narrow_audit("table[data] { overflow-x: auto; } pre { overflow-x: auto; }").verdict == "PASS"
+    assert css_narrow_audit("table, .x { overflow-x: auto; } pre { overflow-x: auto; }").verdict == "PASS"
+    assert css_narrow_audit(".x table { overflow-x: auto; } pre { overflow-x: auto; }").verdict == "PASS"
+    assert css_narrow_audit("pre, code { white-space: pre-wrap; } table { overflow-x: auto; }").verdict == "PASS"
+    assert css_narrow_audit("pre { white-space: pre-wrap !important; } table { overflow-x: auto; }").verdict == "PASS"
+    assert css_narrow_audit("pre { white-space: normal; } table { overflow-x: auto; }").verdict == "WARN"
+    let one = css_narrow_audit("@media (max-width: 1px) { .a { color: red; } } table { overflow-x: auto; } pre { overflow-x: auto; }")
+    assert one.note == "1 max-width media query"
+    let two = css_narrow_audit("@media (max-width: 1px) { .a { color: red; } } @media (max-width: 2px) { .b { color: red; } } table { overflow-x: auto; } pre { overflow-x: auto; }")
+    assert two.note == "2 max-width media queries"
+    assert css_narrow_audit("@media @media (max-width: 1px) { .a { color: red; } } table { overflow-x: auto; } pre { overflow-x: auto; }").note == "1 max-width media query"
+    assert css_narrow_audit("@media (max-width: 1px) { @media (max-width: 2px) { .a { color: red; } } } table { overflow-x: auto; } pre { overflow-x: auto; }").note == "2 max-width media queries"
+    assert css_narrow_audit("@media screen { @media (max-width: 1px) { .a { color: red; } } } table { overflow-x: auto; } pre { overflow-x: auto; }").note == "1 max-width media query"
+    assert css_narrow_audit("@MEDIA (max-width: 1px) { .a { color: red; } } table { overflow-x: auto; } pre { overflow-x: auto; }").note == "0 max-width media queries"
+    assert css_narrow_audit("@media (max-widthx: 1px) { .a { color: red; } } table { overflow-x: auto; } pre { overflow-x: auto; }").note == "1 max-width media query"
+    assert css_narrow_audit("@media (max- width: 1px) { .a { color: red; } } table { overflow-x: auto; } pre { overflow-x: auto; }").note == "0 max-width media queries"
+}
+
+test "inline pairs normalize, deduplicate and collapse selectors" {
+    let p = css_inline_pairs(".a { color: #7f7f7f; background: #ffffff; }")
+    assert p.len() == 1
+    assert p.get(0)?.selector == ".a" && p.get(0)?.fg == "#7f7f7f" && p.get(0)?.bg == "#ffffff"
+    assert p.get(0)?.ratio_text == "4.00" && p.get(0)?.verdict == "WARN"
+    assert p.get(0)?.note == "hardcoded pair below AA; verify rendered font size"
+    let pass = css_inline_pairs(".a { color: #ffffff; background-color: #000000; }")
+    assert pass.get(0)?.ratio_text == "21.00" && pass.get(0)?.verdict == "PASS" && pass.get(0)?.note == ""
+    let fail = css_inline_pairs(".a { color: #000000; background: #000000; }")
+    assert fail.get(0)?.ratio_text == "1.00" && fail.get(0)?.verdict == "FAIL"
+    assert css_inline_pairs(".a { color: #959595; background: #ffffff; }").get(0)?.ratio_text == "3.00"
+    assert css_inline_pairs(".a { color: #ffffff !important; background: #000000; }").is_empty()
+    assert css_inline_pairs(".a { color: #ffffff; background: #000000 !important; }").is_empty()
+    let short = css_inline_pairs(".a { color: #abc; background: #def; }")
+    assert short.get(0)?.fg == "#aabbcc" && short.get(0)?.bg == "#ddeeff"
+    assert css_inline_pairs(".a { color: #ABCDEF; background: #123456; }").get(0)?.fg == "#abcdef"
+    assert css_inline_pairs(".a { color: #ffffff80; background: #000000; }").is_empty()
+    assert css_inline_pairs(".a { color: #ffff; background: #000000; }").is_empty()
+    assert css_inline_pairs(".a { color: #abcdefg; background: #000000; }").is_empty()
+    assert css_inline_pairs(".a { color: #ffffff; background: #000000; } .b { color: #ffffff; background: #000000; }").len() == 1
+    let collapsed = css_inline_pairs(".a\n   .b\t.c { color: #ffffff; background: #000000; }")
+    assert collapsed.get(0)?.selector == ".a .b .c"
+    let unicode_ws = css_inline_pairs(".a\u{a0}\u{2003}.b { color: #ffffff; background: #000000; }")
+    assert unicode_ws.get(0)?.selector == ".a .b"
+    let long_sel = "."
+    for i in 0..70 { long_sel.push("a") }
+    let long = css_inline_pairs("${long_sel} { color: #ffffff; background: #000000; }")
+    assert long.get(0)?.selector.len() == 60
+    assert css_inline_pairs("@font-face { color: #ffffff; background: #000000; }").is_empty()
+    let at_media = css_inline_pairs("@media (x) { .a { color: #ffffff; background: #000000; } }")
+    assert at_media.len() == 1 && at_media.get(0)?.selector == ".a"
+    assert css_inline_pairs(".a { background-color: #000000; color: #ffffff; }").len() == 1
+    assert css_inline_pairs(".a { color: #ffffff; background-image: url(x); }").is_empty()
+    assert css_inline_pairs(".a { color: red; background: #000000; }").is_empty()
+    assert css_inline_pairs(".a { color: #ffffff; background: #000000 }").len() == 1
+    assert css_inline_pairs(".a { color:#ffffff; background:#000000; }").len() == 1
+    assert css_inline_pairs(".a {\n color: #ffffff;\n background: #000000;\n}").len() == 1
+}
+
+test "contrast ratios and verdict thresholds match Python rounding" {
+    assert css_ratio_text(css_contrast("#000000", "#ffffff")) == "21.00"
+    assert css_ratio_text(css_contrast("#7f7f7f", "#ffffff")) == "4.00"
+    assert css_ratio_text(css_contrast("#959595", "#ffffff")) == "3.00"
+    assert css_ratio_text(css_contrast("#777777", "#888888")) == "1.26"
+    assert css_verdict_for(4.5, true) == "PASS"
+    assert css_verdict_for(4.49, true) == "FAIL"
+    assert css_verdict_for(4.49, false) == "WARN"
+    assert css_verdict_for(3.0, false) == "WARN"
+    assert css_verdict_for(2.99, false) == "FAIL"
+    assert a11y_json_f64(4.0) == "4.0"
+    assert a11y_json_f64(3.0) == "3.0"
+    assert a11y_json_f64(4.5) == "4.5"
+    assert a11y_json_f64(21.0) == "21.0"
+    assert a11y_json_f64(2.99) == "2.99"
+    assert a11y_json_f64(4.25) == "4.25"
+}
+
+test "scope audits cover missing tokens, fallbacks and inverse pairs" {
+    let css = ".btn:focus { outline: 1px; } table { overflow-x: auto; } pre { overflow-x: auto; }"
+    let full = css_parse_vars("--bg: #ffffff; --text: #000000; --muted: #000000; --accent: #000000; --code-bg: #000000; --code-text: #ffffff;")
+    let scope = a11y_audit_scope("default", full, css)
+    assert scope.pairs.len() == 6 && scope.verdict == "PASS" && scope.worst == 21.0
+    assert scope.pairs.get(5)?.label == "page text on accent fill"
+    let missing = a11y_audit_scope("default", css_parse_vars("--bg: #ffffff; --text: #000000;"), css)
+    assert missing.pairs.len() == 5
+    assert missing.pairs.get(1)?.verdict == "SKIP" && missing.pairs.get(1)?.note == "missing token(s): surface"
+    assert missing.pairs.get(2)?.note == "missing token(s): muted"
+    assert missing.pairs.get(3)?.note == "missing token(s): accent"
+    assert missing.pairs.get(4)?.note == "missing token(s): code_bg"
+    let no_text = a11y_audit_scope("default", css_parse_vars("--bg: #ffffff; --muted: #000000;"), css)
+    assert no_text.pairs.get(4)?.note == "missing token(s): code_text, code_bg"
+    let accent_fb = a11y_audit_scope("default", css_parse_vars("--bg: #ffffff; --text: #000000; --muted: #000000; --accent: #ffffff; --code-bg: #000000;"), css)
+    assert accent_fb.pairs.get(4)?.fg == "--accent #ffffff" && accent_fb.pairs.get(4)?.note == "accent fallback (no code-text token)"
+    let text_fb = a11y_audit_scope("default", css_parse_vars("--bg: #ffffff; --text: #000000; --muted: #000000; --code-bg: #000000;"), css)
+    assert text_fb.pairs.get(4)?.fg == "--text #000000" && text_fb.pairs.get(4)?.note == "body text fallback (no code-text token)"
+    let inverse = a11y_audit_scope("default", css_parse_vars("--bg: #ffffff; --text: #000000; --muted: #000000; --accent: #000000; --code-bg: #000000; --code-text: #ffffff; --inverse-ink: #ffffff; --inverse-paper: #000000;"), css)
+    assert inverse.pairs.len() == 7 && inverse.pairs.get(5)?.label == "inverse ink / inverse paper" && inverse.pairs.get(5)?.ratio_text == "21.00" && inverse.pairs.get(6)?.label == "page text on accent fill"
+    let paper = a11y_audit_scope("default", css_parse_vars("--paper: #ffffff; --text: #000000; --muted: #000000; --accent: #000000; --code-bg: #000000; --code-text: #ffffff;"), css)
+    assert paper.pairs.len() == 5
+    let warn = a11y_audit_scope("default", css_parse_vars("--bg: #ffffff; --text: #7f7f7f; --muted: #959595; --accent: #000000; --code-bg: #000000; --code-text: #ffffff;"), css)
+    assert warn.pairs.get(0)?.verdict == "FAIL" && warn.pairs.get(0)?.ratio_text == "4.00"
+    assert warn.pairs.get(2)?.verdict == "WARN" && warn.pairs.get(2)?.note == "below AA normal-size 4.5:1; acceptable only as large text (>= 3.0:1)"
+    let focus_fail = a11y_audit_scope("default", full, "table { overflow-x: auto; } pre { overflow-x: auto; }")
+    assert focus_fail.focus.verdict == "FAIL" && focus_fail.verdict == "FAIL"
+}
+
+test "JSON escaping and theme discovery helpers match Python" {
+    assert a11y_json_escape("\"") == "\\\""
+    assert a11y_json_escape("\\") == "\\\\"
+    assert a11y_json_escape("\n") == "\\n"
+    assert a11y_json_escape("\u{1}") == "\\u0001"
+    assert a11y_json_escape("\u{7f}") == "\\u007f"
+    assert a11y_json_escape("é") == "\\u00e9"
+    assert a11y_json_escape("😀") == "\\ud83d\\ude00"
+    assert a11y_json_escape("a/b") == "a/b"
+    assert a11y_json_escape("\u{8}\u{c}\r\t") == "\\b\\f\\r\\t"
+    assert a11y_css_name_from_href("css/a.css") == .Some("a.css")
+    assert a11y_css_name_from_href("assets/css/a.css") == .Some("a.css")
+    assert a11y_css_name_from_href("CSS/a.css") == .None
+    assert a11y_css_name_from_href("css/a.CSS") == .None
+    assert a11y_css_name_from_href("css/a.css?x") == .None
+    assert a11y_css_name_from_href("css/../a.css") == .None
+    assert a11y_css_name_from_href("css/a+b.css") == .None
+    assert a11y_css_name_from_href("css/a..css") == .Some("a..css")
+    assert a11y_css_name_from_href("css/a-b_c.1.css") == .Some("a-b_c.1.css")
+    assert a11y_css_name_from_href("css/.css") == .None
+    let names = a11y_template_css_names("<link rel=\"stylesheet\" href=\"css/a.css\"><link rel='StyleSheet' href='css/b.css'>")
+    assert names.len() == 2 && names.get(0)? == "a.css" && names.get(1)? == "b.css"
+    assert a11y_template_css_names("<linkx rel=\"stylesheet\" href=\"css/a.css\">").is_empty()
+    assert a11y_template_css_names("<link-x rel=\"stylesheet\" href=\"css/a.css\">") == ["a.css"]
+    assert a11y_template_css_names("<link_ rel=\"stylesheet\" href=\"css/a.css\">").is_empty()
+    assert a11y_template_css_names("<linké rel=\"stylesheet\" href=\"css/a.css\">").is_empty()
+    assert a11y_template_css_names("<link😀 rel=\"stylesheet\" href=\"css/a.css\">") == ["a.css"]
+    assert a11y_template_css_names("<link rel=\"alternate stylesheet\" href=\"css/a.css\">").is_empty()
+    assert a11y_template_css_names("<link rel=\"stylesheet\" href=\"css/a.css?x=1\">").is_empty()
+    assert a11y_template_css_names("<!-- <link rel=\"stylesheet\" href=\"css/a.css\"> -->") == ["a.css"]
+}
