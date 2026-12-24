@@ -103,7 +103,7 @@ priv fn publish(root: str, path: str, bytes: [u8]) needs { std.sys.Fs } fails { 
     std.sys.Fs.write_atomic(full, bytes)?
 }
 
-priv fn render(s: Site, selection: Vec<str>, dry: bool, verbose: bool) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+priv fn render(s: Site, selection: Vec<str>, dry: bool, verbose: bool) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Problem, std.sys.IoError } {
     let l = s.dirs
     let base = "${s.root}/${l.content}"
     let sources = files(base)?
@@ -150,24 +150,16 @@ priv fn render(s: Site, selection: Vec<str>, dry: bool, verbose: bool) -> str ne
         pages.insert(move target, move html)
     }
     if pages.is_empty() { fail error("no Markdown sources in $base") }
-    let assets: Vec<str> = []
-    let asset_dir = "${s.root}/${l.assets}"
-    if std.sys.Fs.exists(asset_dir)? {
-        for name in files(asset_dir)? {
-            if name == ".DS_Store" || name.ends_with("/.DS_Store") { continue }
-            check_target(s.root, "${l.output}/assets/$name")?
-            assets.push(name.clone())
-        }
+    let plan = plan_assets(s, timestamp_now()?)?
+    if dry {
+        let asset_count = apply_assets(s, plan, true, verbose)?
+        return "[DRY-RUN] ${pages.len()} pages, $asset_count assets, no writes\n"
     }
-    if dry { return "[DRY-RUN] ${pages.len()} pages, ${assets.len()} assets, no writes\n" }
-    for name in assets {
-        let bytes = std.sys.Fs.read("$asset_dir/$name")?
-        publish(s.root, "${l.output}/assets/$name", bytes.view_of())?
-    }
+    let asset_count = apply_assets(s, plan, false, verbose)?
     for target in pages.keys_view() {
         let .Some(html) = pages.get_view(target) else { fail error("missing planned page: $target") }
         publish(s.root, target, html)?
     }
     publish(s.root, manifest, ledger)?
-    "† Reanimated ${pages.len()} tombs · ${assets.len()} assets · ${l.output}/\n"
+    "† Reanimated ${pages.len()} tombs · $asset_count assets · ${l.output}/\n"
 }

@@ -11,13 +11,13 @@ priv fn parse(text: str, path: str) -> yaml.Doc fails { Problem } {
 }
 
 priv const VERSION: str = "rotkeeper-blood v0.1.0-dev\n"
-priv const HELP: str = "Rotkeeper Blood · tend the necropolis\nUsage: rotkeeper-blood <command> [--dry-run] [--verbose]\n  preflight            Check site and native renderer\n  status [--short|--json]  Inspect content and output\n  render [--page PATH]  Build all or select content-relative Markdown (repeatable)\n  help | --version\n"
+priv const HELP: str = "Rotkeeper Blood · tend the necropolis\nUsage: rotkeeper-blood <command> [--dry-run] [--verbose]\n  preflight            Check site and native renderer\n  status [--short|--json]  Inspect content and output\n  render [--page PATH]  Build all or select content-relative Markdown (repeatable)\n  assets               Mirror assets and write the checksum ledger\n  help | --version\n"
 
-priv fn run(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+priv fn run(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Problem, std.sys.IoError } {
     let cmd = args.get(0) ?? "help"
     if cmd == "help" || cmd == "-h" || cmd == "--help" { return HELP }
     if cmd == "-v" || cmd == "--version" { return VERSION }
-    if cmd != "status" && cmd != "preflight" && cmd != "render" {
+    if cmd != "status" && cmd != "preflight" && cmd != "render" && cmd != "assets" {
         if cmd == "cleanup" || cmd == "ingest" || cmd == "sync-inbox" || cmd == "reseed" { fail error("The '$cmd' command has been permanently removed.") }
         fail error("unknown or unimplemented command: $cmd (run rotkeeper-blood help)")
     }
@@ -35,9 +35,13 @@ priv fn run(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio } fails { P
     }
     if value { fail error("--page needs a content-relative Markdown path") }
     if args.contains("--short") && args.contains("--json") { fail error("choose --short or --json") }
-    let s = load(discover()?)?
-    if args.contains("--verbose") { std.sys.Stdio.eprintln("[INFO] ${s.root} · ${s.dirs.style} · ${s.theme}") }
+    let s = if cmd == "assets" { load_common(discover()?, false)? } else { load(discover()?)? }
+    if args.contains("--verbose") {
+        if s.theme == "" { std.sys.Stdio.eprintln("[INFO] ${s.root} · ${s.dirs.style}") }
+        else { std.sys.Stdio.eprintln("[INFO] ${s.root} · ${s.dirs.style} · ${s.theme}") }
+    }
     if cmd == "status" { return status(s, args.contains("--short"), args.contains("--json"))? }
+    if cmd == "assets" { return assets_command(s, args.contains("--dry-run"), args.contains("--verbose"))? }
     if s.format != "markdown" || s.profile != "html" { fail error("only input_format markdown and render_profile html are implemented") }
     if cmd == "render" { return render(s, selection, args.contains("--dry-run"), args.contains("--verbose"))? }
     if args.contains("--dry-run") { return "[DRY-RUN] Would smoke-test native Markdown → HTML\n" }
