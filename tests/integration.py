@@ -27,6 +27,18 @@ def snapshot(root):
             for p in root.rglob("*") if p.is_file()}
 
 
+def expected_ledger(assets_dir):
+    entries = []
+    for path in sorted(assets_dir.rglob("*")):
+        if not path.is_file() or path.is_symlink() or path.name == ".DS_Store":
+            continue
+        rel = path.relative_to(assets_dir).as_posix()
+        entries.append((rel, hashlib.sha256(path.read_bytes()).hexdigest()))
+    if not entries:
+        return "# assets: []\n"
+    return "".join(f'- path: "{rel}"\n  sha256: "{digest}"\n' for rel, digest in entries)
+
+
 def layouts(root):
     for style, content, themes, assets, output in [
         ("crypt", "home/content", "bones/templates", "home/assets", "output"),
@@ -47,12 +59,16 @@ def layouts(root):
         invoke(source.parent, "preflight")
         invoke(site, "render", "--dry-run")
         assert snapshot(site) == before and not (site / output).exists()
+        expected = expected_ledger(site / assets)
         invoke(site, "render")
         page = site / output / "index.html"
         assert page.read_text() == '<title>A &amp; B</title><p><a href="index.html?q#x">ok</a></p>\n ./assets/'
         assert (site / output / "assets/raw").read_bytes() == bytes(range(256))
+        assert (site / "bones/asset-manifest.yaml").read_text() == expected
         invoke(site, "render")
         assert (site / "bones/manifest.txt").read_text() == f"{output}/index.html\n"
+        assert (site / "bones/asset-manifest.yaml").read_text() == expected
+        assert any(a.read_bytes() == expected.encode() for a in (site / "bones/archive").glob("asset-manifest-*.yaml"))
         assert json.loads(invoke(site, "status", "--json").stdout)["content_pulse"]["total_md"] == 1
         source.write_text("%%unclosed SECRET")
         before = snapshot(site)
@@ -72,6 +88,190 @@ def layouts(root):
         assert not (root / "raw").exists()
     for command in ["cleanup", "reseed", "sync-inbox", "ingest", "bogus"]:
         invoke(root, command, expected=1)
+
+
+def assets_fixture(root):
+    site = root / "assets-native"
+    for rel in ["bones/config", "bones/templates", "home/content", "home/assets/nested"]:
+        (site / rel).mkdir(parents=True)
+    (site / "bones/config/rotkeeper.yaml").write_text(
+        "layout_style: crypt\nmarkdown_extensions: [comments]\ndefault_template: test.html\n")
+    (site / "bones/templates/test.html").write_text("<title>$title$</title>$body$ $assets_root$")
+    (site / "home/content/index.md").write_text("---\ntitle: Test\n---\n# Test\n")
+    files = {
+        "a.txt": b"alpha",
+        "empty.bin": b"",
+        "nested/b.bin": bytes(range(256)),
+        ".DS_Store": b"junk",
+        "nested/.DS_Store": b"junk",
+    }
+    for rel, data in files.items():
+        path = site / "home/assets" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    os.chmod(site / "home/assets/a.txt", 0o751)
+    os.utime(site / "home/assets/a.txt", ns=(1_700_000_000_123_456_789,) * 2)
+    expected = expected_ledger(site / "home/assets")
+
+    before = snapshot(site)
+    invoke(site, "assets", "--dry-run")
+    assert snapshot(site) == before
+    assert not (site / "output").exists()
+    assert not (site / "bones/archive").exists()
+    assert not (site / "bones/reports").exists()
+    invoke(site, "render", "--dry-run")
+    assert snapshot(site) == before and not (site / "output").exists()
+
+    invoke(site, "assets")
+    assert (site / "bones/asset-manifest.yaml").read_text() == expected
+    reports = sorted((site / "bones/reports").glob("asset-report-*.yaml"))
+    assert len(reports) == 1 and reports[0].read_text() == expected
+    assert not list((site / "bones/archive").glob("asset-manifest-*.yaml"))
+    out = site / "output/assets"
+    assert sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()) == [
+        "a.txt", "empty.bin", "nested/b.bin"]
+    assert (out / "a.txt").read_bytes() == b"alpha"
+    assert (out / "nested/b.bin").read_bytes() == bytes(range(256))
+    assert (out / "a.txt").stat().st_mode & 0o777 == 0o751
+    assert (out / "a.txt").stat().st_mtime_ns == (site / "home/assets/a.txt").stat().st_mtime_ns
+    assert not (out / ".DS_Store").exists() and not (out / "nested/.DS_Store").exists()
+
+    first = (site / "bones/asset-manifest.yaml").read_bytes()
+    invoke(site, "assets")
+    assert (site / "bones/asset-manifest.yaml").read_bytes() == first
+    assert any(a.read_bytes() == first for a in (site / "bones/archive").glob("asset-manifest-*.yaml"))
+    reports = sorted((site / "bones/reports").glob("asset-report-*.yaml"))
+    assert reports and all(r.read_bytes() == first for r in reports)
+
+    (site / "home/assets/a.txt").write_bytes(b"beta")
+    invoke(site, "assets")
+    second = expected_ledger(site / "home/assets").encode()
+    assert (site / "bones/asset-manifest.yaml").read_bytes() == second
+    assert any(a.read_bytes() == first for a in (site / "bones/archive").glob("asset-manifest-*.yaml"))
+
+    (site / "home/assets/nested/b.bin").unlink()
+    invoke(site, "assets")
+    third = expected_ledger(site / "home/assets")
+    assert (site / "bones/asset-manifest.yaml").read_text() == third
+    assert "nested/b.bin" not in third
+    assert any(a.read_bytes() == second for a in (site / "bones/archive").glob("asset-manifest-*.yaml"))
+
+    shutil.rmtree(site / "output")
+    invoke(site, "render")
+    assert (site / "bones/asset-manifest.yaml").read_text() == third
+    assert sorted(p.relative_to(site / "output/assets").as_posix()
+                  for p in (site / "output/assets").rglob("*") if p.is_file()) == ["a.txt", "empty.bin"]
+    assert (site / "output/assets/a.txt").read_bytes() == b"beta"
+
+    (site / "home/assets/bad name.txt").write_bytes(b"x")
+    before = snapshot(site)
+    result = invoke(site, "assets", expected=1)
+    assert "illegal" in result.stderr
+    assert snapshot(site) == before
+    (site / "home/assets/bad name.txt").unlink()
+
+    outside = root / "outside-secret"
+    outside.write_bytes(b"secret")
+    (site / "home/assets/evil-link").symlink_to(outside)
+    before = snapshot(site)
+    result = invoke(site, "assets", expected=1)
+    assert "refusing" in result.stderr
+    assert snapshot(site) == before
+    assert not (site / "output/assets/evil-link").exists()
+    (site / "home/assets/evil-link").unlink()
+
+    outside_dir = root / "outside-dir"
+    outside_dir.mkdir()
+    (outside_dir / "x").write_bytes(b"x")
+    (site / "home/assets/linkdir").symlink_to(outside_dir)
+    before = snapshot(site)
+    result = invoke(site, "assets", expected=1)
+    assert "refusing" in result.stderr and snapshot(site) == before
+    (site / "home/assets/linkdir").unlink()
+
+    shutil.rmtree(site / "output/assets")
+    (site / "output/assets").symlink_to(outside_dir)
+    before = snapshot(site)
+    result = invoke(site, "assets", expected=1)
+    assert "refusing" in result.stderr and snapshot(site) == before
+    assert not (outside_dir / "a.txt").exists()
+    (site / "output/assets").unlink()
+
+    manifest = site / "bones/asset-manifest.yaml"
+    manifest_bytes = manifest.read_bytes()
+    manifest.unlink()
+    manifest.symlink_to(outside)
+    before = snapshot(site)
+    result = invoke(site, "assets", expected=1)
+    assert "refusing" in result.stderr and snapshot(site) == before
+    assert outside.read_bytes() == b"secret"
+    manifest.unlink()
+    manifest.write_bytes(manifest_bytes)
+
+    shutil.rmtree(site / "home/assets")
+    before = snapshot(site)
+    result = invoke(site, "assets", expected=1)
+    assert "assets directory not found" in result.stderr
+    assert snapshot(site) == before
+
+    (site / "home/assets").mkdir()
+    invoke(site, "assets")
+    assert (site / "bones/asset-manifest.yaml").read_text() == "# assets: []\n"
+    reports = sorted((site / "bones/reports").glob("asset-report-*.yaml"))
+    assert reports and reports[-1].read_text() == "# assets: []\n"
+    assert (site / "output/assets").is_dir()
+    print("assets fixture passed")
+
+
+def assets_layouts(root):
+    for style, assets_rel, output_rel in [
+        ("crypt", "home/assets", "output"),
+        ("busy", "assets", "output"),
+        ("sterile", "src/assets", "dist"),
+    ]:
+        oracle, native = root / f"assets-{style}-oracle", root / f"assets-{style}-native"
+        for site in (oracle, native):
+            export(site)
+            if style == "busy":
+                (site / "home/assets").rename(site / "assets")
+                (site / "bones/templates").rename(site / "templates")
+                with open(site / "bones/config/rotkeeper.yaml", "a") as handle:
+                    handle.write("\nlayout_style: busy\n")
+            elif style == "sterile":
+                (site / "src").mkdir()
+                (site / "home/assets").rename(site / "src/assets")
+                (site / "config").mkdir()
+                (site / "bones/templates").rename(site / "config/templates")
+                (site / "home/content").rename(site / "src/content")
+                with open(site / "bones/config/rotkeeper.yaml", "a") as handle:
+                    handle.write("\nlayout_style: sterile\n")
+            assets_dir = site / assets_rel
+            (assets_dir / "nested").mkdir(exist_ok=True)
+            (assets_dir / "nested/blob.bin").write_bytes(bytes(range(256)) * 3)
+            (assets_dir / ".DS_Store").write_bytes(b"junk")
+            (assets_dir / "nested/.DS_Store").write_bytes(b"junk")
+            os.chmod(assets_dir / "nested/blob.bin", 0o751)
+            os.utime(assets_dir / "nested/blob.bin", ns=(1_700_000_000_123_456_789,) * 2)
+        old_manifest = (oracle / "bones/asset-manifest.yaml").read_bytes()
+        expected = expected_ledger(oracle / assets_rel).encode()
+        subprocess.run(["bash", "rotkeeper.sh", "assets"], cwd=oracle, check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        invoke(native, "assets")
+
+        def tree(site):
+            base = site / output_rel / "assets"
+            return {p.relative_to(base).as_posix(): (p.read_bytes(), p.stat().st_mode & 0o777, p.stat().st_mtime_ns)
+                    for p in base.rglob("*") if p.is_file()}
+
+        assert tree(native) == tree(oracle), style
+        assert (native / "bones/asset-manifest.yaml").read_bytes() == expected
+        assert (oracle / "bones/asset-manifest.yaml").read_bytes() == expected
+        for site in (oracle, native):
+            reports = sorted((site / "bones/reports").glob("asset-report-*.yaml"))
+            assert len(reports) == 1 and reports[0].read_bytes() == expected, style
+            archives = sorted((site / "bones/archive").glob("asset-manifest-*.yaml"))
+            assert len(archives) == 1 and archives[0].read_bytes() == old_manifest, style
+        print(f"assets fixture {style}: {len(tree(native))} assets and ledger match the reference")
 
 
 def export(site):
@@ -141,6 +341,7 @@ def differential(root):
     ]
     for rel in excluded:
         (equiv / rel).unlink()
+    old_manifest = (oracle / "bones/asset-manifest.yaml").read_bytes()
     subprocess.run(["bash", "rotkeeper.sh", "render"], cwd=oracle, check=True)
     subprocess.run(["bash", "rotkeeper.sh", "render"], cwd=equiv, check=True)
     sources = native / "home/content"
@@ -165,6 +366,13 @@ def differential(root):
         return {name: digest for name, (_, digest) in snapshot(site / "output/assets").items()}
     assert assets(native) == assets(oracle)
     assert assets(native) == assets(equiv)
+    ledgers = [(site / "bones/asset-manifest.yaml").read_bytes() for site in (native, oracle, equiv)]
+    assert ledgers[0] == ledgers[1] == ledgers[2]
+    for site in (native, oracle, equiv):
+        reports = sorted((site / "bones/reports").glob("asset-report-*.yaml"))
+        assert len(reports) == 1 and reports[0].read_bytes() == ledgers[0]
+        archives = sorted((site / "bones/archive").glob("asset-manifest-*.yaml"))
+        assert len(archives) == 1 and archives[0].read_bytes() == old_manifest
 
     equivalent = {p for p in targets if (native / p).read_bytes() == (equiv / p).read_bytes()}
     assert equivalent == targets, sorted(str(p) for p in targets - equivalent)
@@ -647,9 +855,11 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="rotkeeper-blood-") as temp:
         layouts(Path(temp))
         print("Three layout fixtures passed")
+        assets_fixture(Path(temp))
         template_fixture(Path(temp))
         markdown_fixture(Path(temp), os.getenv("DIFFERENTIAL") == "1")
         if os.getenv("DIFFERENTIAL") == "1":
             differential(Path(temp))
+            assets_layouts(Path(temp))
             navigation_fixture(Path(temp))
             template_differential_fixture(Path(temp))

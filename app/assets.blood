@@ -1,0 +1,141 @@
+namespace rk
+
+priv struct Asset {
+    priv path: str,
+    priv sha256: str,
+}
+
+priv struct AssetPlan {
+    priv entries: Vec<Asset>,
+    priv ledger: str,
+    priv stamp: str,
+}
+
+priv fn excluded_asset(name: str) -> bool {
+    name == ".DS_Store" || name.ends_with("/.DS_Store")
+}
+
+priv fn asset_path_ok(path: str) -> bool {
+    if !relative(path) { return false }
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '/' || c == '.' || c == '_' || c == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn ledger_text(entries: Vec<Asset>) -> str {
+    if entries.is_empty() { return "# assets: []\n" }
+    let out = ""
+    for a in entries {
+        out.push("- path: \"${a.path}\"\n  sha256: \"${a.sha256}\"\n")
+    }
+    out
+}
+
+priv fn timestamp_now() -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let dt = std.time.local(std.time.Timestamp { ns: std.time.wall_ns() })?
+    std.time.format_civil(dt, "%Y-%m-%d_%H%M")
+}
+
+priv fn plan_assets(s: Site, stamp: str) -> AssetPlan needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let base = "${s.root}/${s.dirs.assets}"
+    let entries: Vec<Asset> = []
+    match inspect(s.root, s.dirs.assets)? {
+        .Some(.Dir) => {
+            for name in files(base)? {
+                if excluded_asset(name) { continue }
+                if !asset_path_ok(name) { fail error("illegal characters in asset path: $name") }
+                let bytes = std.sys.Fs.read("$base/$name")?
+                let hex = std.enc.hex_32(std.crypto.sha256(bytes))
+                entries.push(Asset { path: name.clone(), sha256: move hex })
+            }
+        },
+        .Some(_) => fail error("expected directory: ${s.dirs.assets}"),
+        .None => {},
+    }
+    let ledger = ledger_text(entries)
+    AssetPlan { entries: move entries, ledger: move ledger, stamp: stamp.clone() }
+}
+
+priv fn check_dir(root: str, path: str) -> () needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if inspect(root, path)? is .Some(.File) { fail error("expected directory, found file: $path") }
+}
+
+priv fn apply_assets(s: Site, plan: AssetPlan, dry: bool, verbose: bool) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let l = s.dirs
+    let manifest = "bones/asset-manifest.yaml"
+    let archive = "bones/archive/asset-manifest-${plan.stamp}.yaml"
+    let report = "bones/reports/asset-report-${plan.stamp}.yaml"
+    let out_assets = "${l.output}/assets"
+    check_dir(s.root, out_assets)?
+    check_dir(s.root, "bones/archive")?
+    check_dir(s.root, "bones/reports")?
+    check_target(s.root, manifest)?
+    check_target(s.root, archive)?
+    check_target(s.root, report)?
+    for a in plan.entries { check_target(s.root, "$out_assets/${a.path}")? }
+    let old_manifest = inspect(s.root, manifest)?
+    if dry {
+        for a in plan.entries { std.sys.Stdio.eprintln("[PLAN] asset ${a.path} → $out_assets/${a.path}") }
+        return plan.entries.len()
+    }
+    std.sys.Fs.make_dir_all("${s.root}/$out_assets")?
+    std.sys.Fs.make_dir_all("${s.root}/bones/archive")?
+    std.sys.Fs.make_dir_all("${s.root}/bones/reports")?
+    if old_manifest is .Some(.File) {
+        std.sys.Fs.rename("${s.root}/$manifest", "${s.root}/$archive")?
+    }
+    let base = "${s.root}/${l.assets}"
+    let root = s.root.clone()
+    for a in plan.entries {
+        let dest_rel = "$out_assets/${a.path}"
+        let dest = "$root/$dest_rel"
+        let parent = std.path.parent(dest) ?? root
+        std.sys.Fs.make_dir_all(parent)?
+        let _ = std.sys.Fs.copy_file("$base/${a.path}", dest)?
+        let st = std.sys.Fs.lstat("$base/${a.path}")?
+        std.sys.Fs.set_times(dest, std.sys.FileTime.At { value: st.modified }, std.sys.FileTime.At { value: st.modified })?
+        if verbose { std.sys.Stdio.eprintln("[PLAN] asset ${a.path} → $dest_rel") }
+    }
+    publish(s.root, report, plan.ledger)?
+    publish(s.root, manifest, plan.ledger)?
+    plan.entries.len()
+}
+
+priv fn assets_command(s: Site, dry: bool, verbose: bool) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let l = s.dirs
+    match inspect(s.root, l.assets)? {
+        .Some(.Dir) => {},
+        .Some(_) => fail error("expected directory: ${l.assets}"),
+        .None => fail error("assets directory not found: ${l.assets}"),
+    }
+    let plan = plan_assets(s, timestamp_now()?)?
+    let count = apply_assets(s, plan, dry, verbose)?
+    if dry { return "[DRY-RUN] $count assets, no writes\n" }
+    "† Mirrored $count assets · ${l.output}/assets/\n"
+}
+
+test "asset paths filter unsafe names and exclusions" {
+    assert asset_path_ok("css/theme-dark.css")
+    assert asset_path_ok("images/nested/file_1-2.png")
+    assert !asset_path_ok("bad name.txt")
+    assert !asset_path_ok("café.txt")
+    assert !asset_path_ok("../escape.txt")
+    assert !asset_path_ok("/absolute.txt")
+    assert !asset_path_ok("a/../b.txt")
+    assert excluded_asset(".DS_Store")
+    assert excluded_asset("css/.DS_Store")
+    assert !excluded_asset("css/not.DS_Store")
+}
+
+test "ledger bytes match the reference layout" {
+    let entries: Vec<Asset> = [
+        Asset { path: "a.txt", sha256: "00" },
+        Asset { path: "css/b.css", sha256: "ff" },
+    ]
+    assert ledger_text(entries) == "- path: \"a.txt\"\n  sha256: \"00\"\n- path: \"css/b.css\"\n  sha256: \"ff\"\n"
+    let empty: Vec<Asset> = []
+    assert ledger_text(empty) == "# assets: []\n"
+}

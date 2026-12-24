@@ -246,7 +246,7 @@ priv fn finish_theme(root: str, l: Layout, theme: str) -> str needs { std.sys.Fs
     chosen
 }
 
-priv fn load(root: str) -> Site needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+priv fn load_common(root: str, strict: bool) -> Site needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
     let d = parse(read("$root/$CONFIG")?, CONFIG)?
     let id = mapping(d, CONFIG)?
     let l = layout(scalar(d, id, "layout_style", "crypt")?)?
@@ -256,25 +256,34 @@ priv fn load(root: str) -> Site needs { std.sys.Fs, std.sys.Stdio } fails { Prob
         let part = p.get(k) ?? ""
         if part != "" && inspect(root, part)? is .Some(.File) { fail error("expected directory: $part") }
     }
-    let theme = resolve_theme(root, l, d, id)?
+    let theme = ""
     let extensions: Vec<str> = []
-    if d.get(id, "markdown_extensions") is .Some(ext) {
-        if d.kind(ext) != .Seq { fail error("markdown_extensions must be a list") }
-        for i in 0..d.child_count(ext) {
-            let .Some(n) = d.at(ext, i) else { fail error("invalid extension list") }
-            let name = d.as_str(n) ?? ""
-            if name != "comments" && name != "highlights" && name != "callouts" { fail error("unsupported markdown extension: $name") }
-            extensions.push(move name)
+    if strict {
+        if d.get(id, "markdown_extensions") is .Some(ext) {
+            if d.kind(ext) != .Seq { fail error("markdown_extensions must be a list") }
+            for i in 0..d.child_count(ext) {
+                let .Some(n) = d.at(ext, i) else { fail error("invalid extension list") }
+                let name = d.as_str(n) ?? ""
+                if name != "comments" && name != "highlights" && name != "callouts" { fail error("unsupported markdown extension: $name") }
+                extensions.push(move name)
+            }
         }
     }
     let version = if inspect(root, "bones/config/version")? is .Some(.File) { canonical_version(read("$root/bones/config/version")?) } else { "unknown" }
     let raw_profile = config_profile(d, id)
     let lowered = lower(raw_profile)
     let profile = if lowered == "html" { "html" } else if lowered == "xhtml" { "xhtml" } else {
-        std.sys.Stdio.eprintln("[WARN] Unsupported render_profile '$raw_profile' in config; falling back to 'html'.")
+        if strict { std.sys.Stdio.eprintln("[WARN] Unsupported render_profile '$raw_profile' in config; falling back to 'html'.") }
         "html"
     }
     Site { root: root.clone(), dirs: move l, theme: move theme, extensions: move extensions,
         version: move version, project: scalar(d,id,"project","")?, author: scalar(d,id,"author","")?,
         format: scalar(d,id,"input_format","markdown")?, profile: move profile, config: move d }
+}
+
+priv fn load(root: str) -> Site needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let s = load_common(root, true)?
+    let id = mapping(s.config, CONFIG)?
+    s.theme = resolve_theme(root, s.dirs, s.config, id)?
+    s
 }
