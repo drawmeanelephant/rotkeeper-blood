@@ -1,13 +1,336 @@
 namespace rk
 
-priv fn escape(s: str) -> str {
-    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
-}
-
 priv struct Page {
     priv fields: Map<str, str> = Map.new(),
-    priv collections: Vec<str> = [],
+    priv typed: Map<str, str> = Map.new(),
     priv body: str = "",
+}
+
+priv fn resolve_node(d: yaml.Doc, n: yaml.NodeId) -> yaml.NodeId {
+    d.resolve(n) ?? n
+}
+
+priv fn raw_scalar(d: yaml.Doc, n: yaml.NodeId) -> str {
+    d.as_str(n) ?? ""
+}
+
+priv fn scalar_text(d: yaml.Doc, node_id: yaml.NodeId) -> str {
+    let n = resolve_node(d, node_id)
+    if d.kind(n) != .Scalar { return "" }
+    if d.is_null(n) { return "" }
+    let v = raw_scalar(d, n)
+    if v == "null" { return "" }
+    v
+}
+
+priv fn format_u64(n: u64) -> str {
+    let s = ""
+    s.push_u64(n)
+    s
+}
+
+priv fn format_i64(n: i64) -> str {
+    let s = ""
+    s.push_i64(n)
+    s
+}
+
+priv fn expand_sci(s: str) -> str {
+    let e = s.find("e") ?? s.len()
+    if e == s.len() { e = s.find("E") ?? s.len() }
+    if e == s.len() { return s.clone() }
+    let mant = s[0..e].clone()
+    let exp_text = s[e + 1..s.len()].clone()
+    let exp: i64 = std.num.parse_i64(exp_text) ?? 0
+    let neg = mant.starts_with("-")
+    let body = if neg { mant[1..mant.len()].clone() } else { mant.clone() }
+    let dot = body.find(".") ?? body.len()
+    let digits = if dot < body.len() {
+        let joined = body[0..dot].clone()
+        joined.push(body[dot + 1..body.len()])
+        joined
+    } else { body.clone() }
+    let point: i64 = dot.to_i64() + exp
+    let out = ""
+    if neg { out.push("-") }
+    if point <= 0 {
+        out.push("0.")
+        for _i in 0..(-point) { out.push("0") }
+        out.push(digits)
+    } else if point >= digits.len().to_i64() {
+        out.push(digits)
+        for _i in 0..(point - digits.len().to_i64()) { out.push("0") }
+    } else {
+        let p = point.to_u64()
+        out.push(digits[0..p])
+        out.push(".")
+        out.push(digits[p..digits.len()])
+    }
+    out
+}
+
+priv fn format_f64(x: f64) -> str {
+    let s = ""
+    s.push_f64_shortest_compact(x)
+    expand_sci(s)
+}
+
+priv fn json_escape(s: str) -> str {
+    let out = "\""
+    for c: u32 in s.chars() {
+        if c == 34 { out.push("\\\"") }
+        else if c == 92 { out.push("\\\\") }
+        else if c == 10 { out.push("\\n") }
+        else if c == 13 { out.push("\\r") }
+        else if c == 9 { out.push("\\t") }
+        else if c == 8 { out.push("\\b") }
+        else if c == 12 { out.push("\\f") }
+        else if c < 32 {
+            out.push("\\u00")
+            let hex = "0123456789abcdef"
+            out.push_byte(hex.byte(((c >> 4) & 15).to_u64()) & 127)
+            out.push_byte(hex.byte((c & 15).to_u64()) & 127)
+        } else {
+            std.text.push_char(mut out, std.text.Char(c))
+        }
+    }
+    out.push("\"")
+    out
+}
+
+priv fn json_value(d: yaml.Doc, node_id: yaml.NodeId) -> str {
+    let n = resolve_node(d, node_id)
+    let kind = d.kind(n)
+    if kind == .Seq {
+        let out = "["
+        for i in 0..d.child_count(n) {
+            if i > 0 { out.push(",") }
+            let .Some(item) = d.at(n, i) else { continue }
+            out.push(json_value(d, item))
+        }
+        out.push("]")
+        return out
+    }
+    if kind == .Map {
+        let out = "{"
+        for i in 0..d.pair_count(n) {
+            if i > 0 { out.push(",") }
+            let .Some(k) = d.at(n, i * 2) else { continue }
+            let .Some(v) = d.at(n, i * 2 + 1) else { continue }
+            let k = resolve_node(d, k)
+            let key = if d.kind(k) == .Scalar { raw_scalar(d, k) } else { "" }
+            out.push(json_escape(key))
+            out.push(":")
+            out.push(json_value(d, v))
+        }
+        out.push("}")
+        return out
+    }
+    if kind != .Scalar { return "null" }
+    if d.is_null(n) { return "null" }
+    if d.as_bool(n) is .Some(b) { return if b { "true" } else { "false" } }
+    if d.as_i64(n) is .Some(i) { return format_i64(i) }
+    if d.as_u64(n) is .Some(u) { return format_u64(u) }
+    if d.as_f64(n) is .Some(f) {
+        if std.f64.is_finite(f) { return format_f64(f) }
+        return "null"
+    }
+    json_escape(raw_scalar(d, n))
+}
+
+priv fn indent_str(n: u64) -> str {
+    let s = ""
+    for _i in 0..n { s.push("  ") }
+    s
+}
+
+priv fn json_pretty_at(d: yaml.Doc, node_id: yaml.NodeId, depth: u64) -> str {
+    let n = resolve_node(d, node_id)
+    let kind = d.kind(n)
+    if kind == .Seq {
+        if d.child_count(n) == 0 { return "[]" }
+        let out = "[\n"
+        for i in 0..d.child_count(n) {
+            if i > 0 { out.push(",\n") }
+            out.push(indent_str(depth + 1))
+            let .Some(item) = d.at(n, i) else { continue }
+            out.push(json_pretty_at(d, item, depth + 1))
+        }
+        out.push("\n")
+        out.push(indent_str(depth))
+        out.push("]")
+        return out
+    }
+    if kind == .Map {
+        if d.pair_count(n) == 0 { return "{}" }
+        let out = "{\n"
+        for i in 0..d.pair_count(n) {
+            if i > 0 { out.push(",\n") }
+            out.push(indent_str(depth + 1))
+            let .Some(k) = d.at(n, i * 2) else { continue }
+            let .Some(v) = d.at(n, i * 2 + 1) else { continue }
+            let k = resolve_node(d, k)
+            let key = if d.kind(k) == .Scalar { raw_scalar(d, k) } else { "" }
+            out.push(json_escape(key))
+            out.push(": ")
+            out.push(json_pretty_at(d, v, depth + 1))
+        }
+        out.push("\n")
+        out.push(indent_str(depth))
+        out.push("}")
+        return out
+    }
+    json_value(d, n)
+}
+
+priv fn custom_render(d: yaml.Doc, node_id: yaml.NodeId) -> str {
+    let n = resolve_node(d, node_id)
+    let kind = d.kind(n)
+    if kind == .Seq || kind == .Map { return json_value(d, n) }
+    if kind != .Scalar { return "" }
+    if d.is_null(n) { return "" }
+    if d.as_bool(n) is .Some(b) { return if b { "true" } else { "false" } }
+    if d.as_i64(n) is .Some(i) { return format_i64(i) }
+    if d.as_u64(n) is .Some(u) { return format_u64(u) }
+    if d.as_f64(n) is .Some(f) {
+        if std.f64.is_finite(f) { return format_f64(f) }
+    }
+    raw_scalar(d, n)
+}
+
+priv fn double_quote(text: str) -> str {
+    let out = "\""
+    for c: u32 in text.chars() {
+        if c == 92 { out.push("\\\\") }
+        else if c == 34 { out.push("\\\"") }
+        else if c == 10 { out.push("\\n") }
+        else if c == 13 { out.push("\\r") }
+        else if c == 9 { out.push("\\t") }
+        else { std.text.push_char(mut out, std.text.Char(c)) }
+    }
+    out.push("\"")
+    out
+}
+
+priv fn single_quote(text: str) -> str {
+    let out = "'"
+    for c: u32 in text.chars() {
+        if c == 39 { out.push("''") } else { std.text.push_char(mut out, std.text.Char(c)) }
+    }
+    out.push("'")
+    out
+}
+
+priv fn flow_needs_quote(text: str) -> bool {
+    if text.contains(":") || text.contains(",") || text.contains("[") || text.contains("]") || text.contains("{") || text.contains("}") { return true }
+    if text.starts_with(" ") || text.ends_with(" ") { return true }
+    false
+}
+
+priv fn flow_value(d: yaml.Doc, node_id: yaml.NodeId) -> str {
+    let n = resolve_node(d, node_id)
+    let kind = d.kind(n)
+    if kind == .Seq {
+        let out = "["
+        for i in 0..d.child_count(n) {
+            if i > 0 { out.push(", ") }
+            let .Some(item) = d.at(n, i) else { continue }
+            out.push(flow_value(d, item))
+        }
+        out.push("]")
+        return out
+    }
+    if kind == .Map {
+        let out = "{"
+        for i in 0..d.pair_count(n) {
+            if i > 0 { out.push(", ") }
+            let .Some(k) = d.at(n, i * 2) else { continue }
+            let .Some(v) = d.at(n, i * 2 + 1) else { continue }
+            out.push(flow_value(d, k))
+            out.push(": ")
+            out.push(flow_value(d, v))
+        }
+        out.push("}")
+        return out
+    }
+    if kind != .Scalar { return "" }
+    if d.is_null(n) { return raw_scalar(d, n) }
+    let style = d.scalar_style(n)
+    let text = raw_scalar(d, n)
+    if style == .Single { return single_quote(text) }
+    if style == .Double || style == .Literal || style == .Folded { return double_quote(text) }
+    if text == "" { return "\"\"" }
+    if flow_needs_quote(text) { return single_quote(text) }
+    text
+}
+
+priv fn subtitle_value(d: yaml.Doc, node_id: yaml.NodeId) -> str {
+    let n = resolve_node(d, node_id)
+    let kind = d.kind(n)
+    let v = if kind == .Seq || kind == .Map { flow_value(d, n) }
+        else if kind != .Scalar { "" }
+        else if d.is_null(n) { "" }
+        else if d.as_bool(n) is .Some(false) { "" }
+        else { raw_scalar(d, n) }
+    if v == "null" { return "" }
+    v
+}
+
+priv fn append_tag_part(mut parts: Vec<str>, d: yaml.Doc, item_id: yaml.NodeId) {
+    let item = resolve_node(d, item_id)
+    let kind = d.kind(item)
+    if kind == .Scalar {
+        if d.is_null(item) { return }
+        let text = raw_scalar(d, item)
+        if text == "" { return }
+        parts.push(move text)
+    } else if kind == .Seq || kind == .Map {
+        parts.push("")
+    }
+}
+
+priv fn tags_value(d: yaml.Doc, node_id: yaml.NodeId) -> str {
+    let n = resolve_node(d, node_id)
+    let kind = d.kind(n)
+    let parts: Vec<str> = []
+    if kind == .Seq {
+        for i in 0..d.child_count(n) {
+            let .Some(item) = d.at(n, i) else { continue }
+            append_tag_part(mut parts, d, item)
+        }
+    } else if kind == .Map {
+        for i in 0..d.pair_count(n) {
+            let .Some(item) = d.at(n, i * 2 + 1) else { continue }
+            append_tag_part(mut parts, d, item)
+        }
+    } else {
+        return ""
+    }
+    let joined = std.text.join(parts, ", ")
+    if joined == "null" { return "" }
+    joined
+}
+
+priv fn asset_meta_value(d: yaml.Doc, node_id: yaml.NodeId) -> str {
+    let n = resolve_node(d, node_id)
+    if d.kind(n) != .Map { return "" }
+    let parts: Vec<str> = []
+    for field in ["name", "version", "author", "project", "license"] {
+        let .Some(item) = d.get(n, field) else { continue }
+        let item = resolve_node(d, item)
+        let kind = d.kind(item)
+        if kind == .Scalar {
+            if d.is_null(item) { continue }
+            let text = raw_scalar(d, item)
+            if text == "" { continue }
+            parts.push(move text)
+        } else if kind == .Seq || kind == .Map {
+            parts.push("")
+        }
+    }
+    let joined = std.text.join(parts, " — ")
+    if joined == "null" { return "" }
+    joined
 }
 
 priv fn frontmatter(source: str, path: str) -> Page fails { Problem } {
@@ -24,94 +347,206 @@ priv fn frontmatter(source: str, path: str) -> Page fails { Problem } {
     let id = mapping(d, path)?
     for key in keys(d, id)? {
         let .Some(n) = d.get(id, key) else { fail error("$path: missing $key") }
-        let parts: Vec<str> = []
-        if key == "tags" && d.kind(n) == .Seq {
-            for i in 0..d.child_count(n) {
-                let .Some(item) = d.at(n, i) else { fail error("$path: missing tag") }
-                if d.is_null(item) { continue }
-                let .Some(tag) = d.as_str(item) else { fail error("$path: expected scalar tags") }
-                if tag != "" { parts.push(move tag) }
-            }
-            page.fields.insert(key.clone(), std.text.join(parts, ", "))
-        } else if key == "asset_meta" && d.kind(n) == .Map {
-            for field in ["name", "version", "author", "project", "license"] {
-                let v = scalar(d, n, field, "")?
-                if v != "" { parts.push(move v) }
-            }
-            page.fields.insert(key.clone(), std.text.join(parts, " — "))
-        } else if key == "tags" || key == "asset_meta" {
-            // The adapter only feeds a list of tags and a mapping of asset metadata.
-            page.fields.insert(key.clone(), "")
-        } else if d.kind(n) == .Scalar {
-            page.fields.insert(key.clone(), scalar(d, id, key, "")?)
+        let n = resolve_node(d, n)
+        if key == "version" {
+            continue
+        } else if key == "title" || key == "description" || key == "author" || key == "date" || key == "palette" {
+            let v = scalar_text(d, n)
+            page.fields.insert(key.clone(), v.clone())
+            page.typed.insert(key.clone(), move v)
+        } else if key == "template" || key == "render_profile" {
+            let typed = scalar_text(d, n)
+            page.typed.insert(key.clone(), move typed)
+            page.fields.insert(key.clone(), custom_render(d, n))
+        } else if key == "subtitle" {
+            let v = subtitle_value(d, n)
+            page.fields.insert(key.clone(), v.clone())
+            page.typed.insert(key.clone(), move v)
+        } else if key == "tags" {
+            page.fields.insert(key.clone(), tags_value(d, n))
+        } else if key == "asset_meta" {
+            page.fields.insert(key.clone(), asset_meta_value(d, n))
         } else {
-            page.collections.push(key.clone())
+            page.fields.insert(key.clone(), custom_render(d, n))
         }
     }
     page
 }
 
 priv fn apply_soul(mut page: Page, soul: Page) {
-    for key in ["title", "description", "author", "date", "palette", "template", "subtitle"] {
-        let v = soul.fields.get(key) ?? ""
-        if v != "" && v != "null" { page.fields.insert(key.clone(), move v) }
+    for key in ["title", "description", "author", "date", "palette"] {
+        let v = soul.typed.get(key) ?? ""
+        if v != "" && v != "null" {
+            page.fields.insert(key.clone(), v.clone())
+            page.typed.insert(key.clone(), move v)
+        }
+    }
+    let tmpl = soul.typed.get("template") ?? ""
+    if tmpl != "" && tmpl != "null" {
+        page.typed.insert("template", move tmpl)
+    }
+    let sub = soul.fields.get("subtitle") ?? ""
+    if sub != "" && sub != "null" {
+        page.fields.insert("subtitle", move sub)
+    }
+}
+
+priv fn nav_label(d: yaml.Doc, nav: yaml.NodeId) -> str {
+    let .Some(n) = d.get(nav, "label") else { return "Site Navigation" }
+    let n = resolve_node(d, n)
+    let kind = d.kind(n)
+    if kind == .Scalar {
+        if d.is_null(n) { return "Site Navigation" }
+        if d.as_bool(n) is .Some(false) { return "Site Navigation" }
+        return raw_scalar(d, n)
+    }
+    if kind == .Seq || kind == .Map { return flow_value(d, n) }
+    "Site Navigation"
+}
+
+priv fn nav_item_field(d: yaml.Doc, item: yaml.NodeId, key: str) -> str {
+    let .Some(n) = d.get(item, key) else { return "" }
+    let n = resolve_node(d, n)
+    let kind = d.kind(n)
+    if kind == .Scalar {
+        if d.is_null(n) { return "" }
+        if d.as_bool(n) is .Some(false) { return "" }
+        return raw_scalar(d, n)
+    }
+    if kind == .Seq || kind == .Map { return json_pretty_at(d, n, 0) }
+    ""
+}
+
+priv fn append_nav_item(mut out: str, d: yaml.Doc, item_id: yaml.NodeId, prefix: str) {
+    let item = resolve_node(d, item_id)
+    if d.kind(item) != .Map { return }
+    let label = nav_item_field(d, item, "label")
+    if label == "" { return }
+    let target = nav_item_field(d, item, "target")
+    if target == "" { return }
+    let cls = nav_item_field(d, item, "class")
+    if cls != "" {
+        out.push("    <li><a href=\"$prefix$target\" class=\"$cls\">$label</a></li>\n")
+    } else {
+        out.push("    <li><a href=\"$prefix$target\">$label</a></li>\n")
     }
 }
 
 priv fn navigation(d: yaml.Doc, prefix: str) -> str fails { Problem } {
-    let slot = "<site-nav></site-nav>"
     let id = mapping(d, CONFIG)?
-    let .Some(nav) = d.get(id, "navigation") else { return slot }
-    let .Some(items) = d.get(nav, "items") else { return slot }
-    if d.kind(items) != .Seq { fail error("navigation.items must be a list") }
-    if d.child_count(items) == 0 { return slot }
-    let label = escape(scalar(d, nav, "label", "Primary Navigation")?)
-    let result = "<nav aria-label=\"$label\">\n  <ul>\n"
-    for i in 0..d.child_count(items) {
-        let .Some(item) = d.at(items, i) else { fail error("invalid navigation item") }
-        let name = escape(scalar(d, item, "label", "")?)
-        let target = escape(scalar(d, item, "target", "")?)
-        let cls = escape(scalar(d, item, "class", "")?)
-        if name == "" || target == "" { fail error("navigation item needs label and target") }
-        let attr = if cls == "" { "" } else { " class=\"$cls\"" }
-        result.push("    <li><a href=\"$prefix$target\"$attr>$name</a></li>\n")
+    let .Some(nav_node) = d.get(id, "navigation") else { return "" }
+    let nav = resolve_node(d, nav_node)
+    if d.kind(nav) != .Map { return "" }
+    let label = nav_label(d, nav)
+    let .Some(items_node) = d.get(nav, "items") else { return "" }
+    let items = resolve_node(d, items_node)
+    let kind = d.kind(items)
+    if kind == .Seq {
+        if d.child_count(items) == 0 { return "" }
+        let out = "<nav aria-label=\"$label\">\n  <ul>\n"
+        for i in 0..d.child_count(items) {
+            let .Some(item) = d.at(items, i) else { continue }
+            append_nav_item(mut out, d, item, prefix)
+        }
+        out.push("  </ul>\n</nav>")
+        return out
     }
-    result.push("  </ul>\n</nav>")
-    result
+    if kind == .Map {
+        if d.pair_count(items) == 0 { return "" }
+        let out = "<nav aria-label=\"$label\">\n  <ul>\n"
+        for i in 0..d.pair_count(items) {
+            let .Some(item) = d.at(items, i * 2 + 1) else { continue }
+            append_nav_item(mut out, d, item, prefix)
+        }
+        out.push("  </ul>\n</nav>")
+        return out
+    }
+    ""
 }
 
-// Scan the template once. Values already inserted never become new directives.
-priv fn wrap(template: str, fields: Map<str, str>, body: str, assets: str) -> str fails { Problem } {
+priv fn escape_value(s: str) -> str {
     let out = ""
-    let active = true
-    let conditional = false
+    for c: u32 in s.chars() {
+        if c < 32 && c != 9 && c != 10 && c != 13 {
+            std.text.push_char(mut out, std.text.Char(0xFFFD))
+        } else if c == 38 { out.push("&amp;") }
+        else if c == 60 { out.push("&lt;") }
+        else if c == 62 { out.push("&gt;") }
+        else if c == 34 { out.push("&quot;") }
+        else if c == 39 { out.push("&#39;") }
+        else { std.text.push_char(mut out, std.text.Char(c)) }
+    }
+    out
+}
+
+priv fn conditional_pass(template: str, fields: Map<str, str>) -> str {
+    let out = ""
     let pos: u64 = 0
     while pos < template.len() {
-        let start = template.find_from("$", pos) ?? template.len()
-        if active { out.push(template[pos..start]) }
-        if start == template.len() { break }
-        let end = template.find_from("$", start + 1) ?? template.len()
+        let start = template.find_from("$$if(", pos) ?? template.len()
+        if start == template.len() {
+            out.push(template[pos..template.len()])
+            break
+        }
+        out.push(template[pos..start])
+        let close = template.find_from(")$$", start + 4) ?? template.len()
+        if close == template.len() {
+            out.push(template[start..template.len()])
+            break
+        }
+        let key = template[start + 4..close].clone()
+        let after = close + 2
+        let endif = template.find_from("$$endif$$", after) ?? template.len()
+        if endif == template.len() {
+            out.push(template[start..template.len()])
+            break
+        }
+        if fields.lookup(key) is .Some(value) {
+            if value != "" { out.push(template[after..endif]) }
+        } else if key == "warnings" || key == "navigation" {
+            // Reserved tokens are present and empty unless frontmatter overrides them.
+        } else {
+            out.push(template[start..endif + 7])
+        }
+        pos = endif + 7
+    }
+    out
+}
+
+priv fn token_pass(template: str, fields: Map<str, str>, body: str, assets: str) -> str {
+    let out = ""
+    let pos: u64 = 0
+    while pos < template.len() {
+        let start = template.find_from("$$", pos) ?? template.len()
+        if start == template.len() {
+            out.push(template[pos..template.len()])
+            break
+        }
+        out.push(template[pos..start])
+        let end = template.find_from("$$", start + 1) ?? template.len()
         if end == template.len() {
-            if active { out.push(template[start..end]) }
+            out.push(template[start..template.len()])
             break
         }
         let key = template[start + 1..end].clone()
         pos = end + 1
-        if key.starts_with("if(") && key.ends_with(")") {
-            if conditional { fail error("nested template conditionals are unsupported") }
-            conditional = true
-            active = (fields.get(key[3..key.len() - 1]) ?? "") != ""
-        } else if key == "endif" {
-            if !conditional { fail error("template contains unmatched endif") }
-            active = true
-            conditional = false
-        } else if active {
-            if key == "body" { out.push(body) }
-            else if key == "assets_root" { out.push(assets) }
-            else if fields.lookup(key) is .Some(value) { out.push(escape(value)) }
-            else { out.push(template[start..end + 1]) }
+        if key == "body" {
+            out.push(body)
+        } else if key == "assets_root" {
+            out.push(assets)
+        } else if fields.lookup(key) is .Some(value) {
+            out.push(escape_value(value))
+        } else if key == "warnings" || key == "navigation" {
+            // Reserved tokens substitute empty when no frontmatter value exists.
+        } else {
+            out.push(template[start..end + 1])
         }
     }
-    if conditional { fail error("template is missing endif") }
     out
+}
+
+// Scan the template once. Values already inserted never become new directives.
+priv fn wrap(template: str, fields: Map<str, str>, body: str, assets: str) -> str {
+    let conditional = conditional_pass(template, fields)
+    token_pass(conditional, fields, body, assets)
 }

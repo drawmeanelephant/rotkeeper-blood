@@ -4,8 +4,8 @@ test "frontmatter lists, asset ordering and arbitrary escaped variables" {
     let page = frontmatter("---\r\ncustom: '<&>'\r\ntags: [a, b]\r\nasset_meta: {license: MIT, tracked: secret, name: site}\r\n---\r\n# Body", "fixture")?
     assert page.body == "# Body"
     assert (page.fields.get("asset_meta") ?? "") == "site — MIT"
-    let result = wrap(r"$if(custom)$$custom$ $tags$$endif$$if(date)$bad$endif$$unknown$ $body$", page.fields, r"<p>$custom$</p>", "./assets/")?
-    assert result == r"&lt;&amp;&gt; a, b$unknown$ <p>$custom$</p>"
+    let result = wrap(r"$if(custom)$$custom$ $tags$$endif$$if(date)$bad$endif$$unknown$ $body$", page.fields, r"<p>$custom$</p>", "./assets/")
+    assert result == r"&lt;&amp;&gt; a, b$if(date)$bad$endif$$unknown$ <p>$custom$</p>"
 }
 
 test "sidecar fields and malformed header" {
@@ -13,4 +13,99 @@ test "sidecar fields and malformed header" {
     apply_soul(mut page, frontmatter("---\ntitle: override\n---", "soul")?)
     assert (page.fields.get("title") ?? "") == "override"
     assert (try frontmatter("---\nsecret", "page")).is_err()
+}
+
+test "typed precedence, custom collections and sidecar overrides" {
+    let source = "---\ntitle: \"A & B\"\ndescription: \"Desc\"\nauthor: \"null\"\ndate: 2026-07-21\npalette: dark\nsubtitle: \"Sub & <x>\"\ntags: [one, \"two & <three>\", null, \"\", 4, true, false]\nasset_meta: {name: n, version: 1.2, author: a, project: p, license: l, tracked: true}\nversion: 9.9.9\ntemplate: main.html\nrender_profile: HTML\ncustom: \"C & <x>\"\nlist: [a, \"b c\", 1, true, null]\nobj: {k: v, n: 1, nested: {x: [1, 2]}}\nnum: 1.50\nhex: 0x10\nbig: 123456789012345678901234567890\nbool: true\nfalsev: false\nnullv: null\nempty: \"\"\n---\n# Body"
+    let page = frontmatter(source, "fixture")?
+    assert page.body == "# Body"
+    assert (page.fields.get("title") ?? "") == "A & B"
+    assert (page.fields.get("author") ?? "") == ""
+    assert (page.fields.get("date") ?? "") == "2026-07-21"
+    assert (page.fields.get("subtitle") ?? "") == "Sub & <x>"
+    assert (page.fields.get("tags") ?? "") == "one, two & <three>, 4, true, false"
+    assert (page.fields.get("asset_meta") ?? "") == "n — 1.2 — a — p — l"
+    assert !page.fields.contains("version")
+    assert (page.typed.get("template") ?? "") == "main.html"
+    assert (page.typed.get("render_profile") ?? "") == "HTML"
+    assert (page.fields.get("render_profile") ?? "") == "HTML"
+    assert (page.fields.get("custom") ?? "") == "C & <x>"
+    assert (page.fields.get("list") ?? "") == "[\"a\",\"b c\",1,true,null]"
+    assert (page.fields.get("obj") ?? "") == "{\"k\":\"v\",\"n\":1,\"nested\":{\"x\":[1,2]}}"
+    assert (page.fields.get("num") ?? "") == "1.5"
+    assert (page.fields.get("hex") ?? "") == "16"
+    assert (page.fields.get("big") ?? "") == "123456789012345680000000000000"
+    assert (page.fields.get("bool") ?? "") == "true"
+    assert (page.fields.get("falsev") ?? "") == "false"
+    assert (page.fields.get("nullv") ?? "") == ""
+    assert (page.fields.get("empty") ?? "") == ""
+
+    let soul_source = "---\ntitle: Soul Title\ndescription: \"\"\nauthor: null\ndate: 2026-02-02\npalette: \"null\"\nsubtitle: Soul Sub\ntags: [soul]\nasset_meta: {name: soul}\ncustom: soul-custom\ntemplate: soul.html\nrender_profile: xhtml\n---\n"
+    let soul = frontmatter(soul_source, "soul")?
+    apply_soul(mut page, soul)
+    assert (page.fields.get("title") ?? "") == "Soul Title"
+    assert (page.fields.get("description") ?? "") == "Desc"
+    assert (page.fields.get("author") ?? "") == ""
+    assert (page.fields.get("date") ?? "") == "2026-02-02"
+    assert (page.fields.get("palette") ?? "") == "dark"
+    assert (page.fields.get("subtitle") ?? "") == "Soul Sub"
+    assert (page.fields.get("tags") ?? "") == "one, two & <three>, 4, true, false"
+    assert (page.fields.get("asset_meta") ?? "") == "n — 1.2 — a — p — l"
+    assert (page.fields.get("custom") ?? "") == "C & <x>"
+    assert (page.fields.get("template") ?? "") == "main.html"
+    assert (page.typed.get("template") ?? "") == "soul.html"
+    assert (page.typed.get("render_profile") ?? "") == "HTML"
+}
+
+test "wrap matches Oliver conditionals, escaping and collections" {
+    let source = "---\ntitle: \"A & B <c> \\\"d\\\" 'e'\"\nctrl: \"x\\u0001y\"\nnullv: null\nempty: \"\"\nlist: [a, \"<&>\"]\n---\n# Body"
+    let page = frontmatter(source, "fixture")?
+    let tpl = r"$title$|$ctrl$|$nullv$|$empty$|$unknown$|$if(title)$Y$endif$|$if(empty)$E$endif$|$if(nullv)$N$endif$|$if(missing)$M$endif$|$if(missing)$X$title$Y$endif$|$if(title)$A$if(empty)$B$endif$C$endif$|$list$|$body$|$assets_root$|$warnings$|$navigation$|$if(warnings)$W$endif$|$if(navigation)$N$endif$|$if(title)$X"
+    let result = wrap(tpl, page.fields, "<p>body</p>", "./assets/")
+    assert result == r"A &amp; B &lt;c&gt; &quot;d&quot; &#39;e&#39;|x�y|||$unknown$|Y|||$if(missing)$M$endif$|$if(missing)$XA &amp; B &lt;c&gt; &quot;d&quot; &#39;e&#39;Y$endif$|A$if(empty)$BC$endif$|[&quot;a&quot;,&quot;&lt;&amp;&gt;&quot;]|<p>body</p>|./assets/|||||$if(title)$X"
+}
+
+test "wrap handles dollar pairs and nested conditionals like Oliver" {
+    let page = frontmatter("---\ntitle: T\nif(zz): I\nendif: E\n---\n", "fixture")?
+    assert page.fields.contains("if(zz)")
+    assert page.fields.contains("endif")
+    assert wrap(r"$$|$title$|$title$|a$b$c|$ $|X|$if(zz)$X$endif$|$if(zz)$X|$endif$", page.fields, "", "./assets/") == r"$$|T|T|a$b$c|$ $|X|IXE|IX|E"
+    assert wrap(r"a$b$c$d", page.fields, "", "./assets/") == r"a$b$c$d"
+    let nested = frontmatter("---\na: 1\nb: 1\nif(b): I\n---\n", "fixture")?
+    assert wrap(r"$if(a)$X$if(b)$Y$endif$Z$endif$", nested.fields, "", "./assets/") == r"XIYZ$endif$"
+    let missing = frontmatter("---\ntitle: T\nif(b): I\n---\n", "fixture")?
+    assert wrap(r"$if(a)$X$if(b)$Y$endif$Z$endif$", missing.fields, "", "./assets/") == r"$if(a)$XIY$endif$Z$endif$"
+}
+
+test "site navigation matches reference rendering" {
+    let d = parse("navigation:\n  label: \"Nav & <Label>\"\n  items:\n    - label: \"Home & <x>\"\n      target: \"index.html?a=1&b=2\"\n      class: \"c&d\"\n    - label: \"NoTarget\"\n    - target: \"no-label.html\"\n    - label: \"\"\n      target: \"empty.html\"\n    - label: \"Sub\"\n      target: \"sub/page.html\"\n", "config")?
+    let nav = navigation(d, "./")?
+    assert nav == "<nav aria-label=\"Nav & <Label>\">\n  <ul>\n    <li><a href=\"./index.html?a=1&b=2\" class=\"c&d\">Home & <x></a></li>\n    <li><a href=\"./sub/page.html\">Sub</a></li>\n  </ul>\n</nav>"
+    let default_label = parse("navigation:\n  items:\n    - label: A\n      target: a.html\n", "config")?
+    assert navigation(default_label, "../")? == "<nav aria-label=\"Site Navigation\">\n  <ul>\n    <li><a href=\"../a.html\">A</a></li>\n  </ul>\n</nav>"
+    let empty_label = parse("navigation:\n  label: \"\"\n  items:\n    - label: A\n      target: a.html\n", "config")?
+    assert navigation(empty_label, "./")?.starts_with("<nav aria-label=\"\">")
+    let false_label = parse("navigation:\n  label: false\n  items:\n    - label: A\n      target: a.html\n", "config")?
+    assert navigation(false_label, "./")?.starts_with("<nav aria-label=\"Site Navigation\">")
+    let map_items = parse("navigation:\n  label: L\n  items:\n    k1:\n      label: A\n      target: a.html\n    k2:\n      label: B\n      target: b.html\n", "config")?
+    assert navigation(map_items, "./")? == "<nav aria-label=\"L\">\n  <ul>\n    <li><a href=\"./a.html\">A</a></li>\n    <li><a href=\"./b.html\">B</a></li>\n  </ul>\n</nav>"
+    let all_invalid = parse("navigation:\n  label: L\n  items:\n    - label: \"\"\n      target: \"\"\n    - label: A\n", "config")?
+    assert navigation(all_invalid, "./")? == "<nav aria-label=\"L\">\n  <ul>\n  </ul>\n</nav>"
+    let no_items = parse("navigation:\n  label: L\n", "config")?
+    assert navigation(no_items, "./")? == ""
+    let no_nav = parse("title: T\n", "config")?
+    assert navigation(no_nav, "./")? == ""
+    let scalar_items = parse("navigation:\n  label: L\n  items: foo\n", "config")?
+    assert navigation(scalar_items, "./")? == ""
+}
+
+test "version normalization and profile fallback" {
+    assert canonical_version(" v1.2.3 \n") == "1.2.3"
+    assert canonical_version("0.10.0") == "0.10.0"
+    assert canonical_version("  \n") == "unknown"
+    let d = parse("render_profile: HTML\n", "config")?
+    let id = mapping(d, "config")?
+    assert config_profile(d, id) == "HTML"
+    let empty = parse("title: T\n", "config")?
+    assert config_profile(empty, mapping(empty, "config")?) == "html"
 }
