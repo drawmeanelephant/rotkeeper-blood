@@ -1,0 +1,50 @@
+namespace rk
+
+test "ownership marker path follows the active layout" {
+    assert marker_rel(layout("crypt")?) == "output/.rotkeeper-generated"
+    assert marker_rel(layout("busy")?) == "output/.rotkeeper-generated"
+    assert marker_rel(layout("sterile")?) == "dist/.rotkeeper-generated"
+}
+
+test "source stems strip supported extensions" {
+    assert source_stem("index.md") == "index"
+    assert source_stem("docs/guide.md") == "docs/guide"
+    assert source_stem("docs/guide.textile") == "docs/guide"
+    assert source_stem("recipes/stew.cook") == "recipes/stew"
+    assert source_stem("notes.txt") == "notes.txt"
+}
+
+test "interrupted publication temp names are recognized" {
+    assert is_temp_name(".index.html.blood-tmp-123-0")
+    assert is_temp_name("docs/.page.html.blood-tmp-7-2")
+    assert !is_temp_name(".rotkeeper-generated")
+    assert !is_temp_name("index.html")
+    assert !is_temp_name("author.blood-tmp-note.txt")
+    assert !is_temp_name("docs/author.blood-tmp-note.txt")
+}
+
+test "manifest page entries exclude digests, assets and non-html paths" {
+    let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert page_entry("output/index.html", "output")
+    assert page_entry("output/docs/page.html", "output")
+    assert !page_entry("output/assets/logo.html", "output")
+    assert !page_entry("output/robots.txt", "output")
+    assert !page_entry("bones/archive/tomb.tar.gz", "output")
+    assert !page_entry("output/index.html  $digest", "output")
+    assert has_digest_suffix("bones/archive/tomb.tar.gz  $digest")
+    assert !has_digest_suffix("output/index.html")
+}
+
+test "manifest reconciliation keeps non-page entries and prunes stale pages only when allowed" {
+    let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let existing = "output/index.html\noutput/old.html\nbones/archive/tomb.tar.gz  $digest\n# comment\n\noutput/dup.html\noutput/dup.html\n"
+    let expected: Vec<str> = ["output/index.html", "output/new.html", "output/dup.html"]
+    let pruned = reconcile_ledger(existing, "output", expected, true)
+    assert pruned == "output/index.html\nbones/archive/tomb.tar.gz  $digest\n# comment\n\noutput/dup.html\noutput/new.html\n"
+    let appended = reconcile_ledger(existing, "output", expected, false)
+    assert appended == "output/index.html\noutput/old.html\nbones/archive/tomb.tar.gz  $digest\n# comment\n\noutput/dup.html\noutput/dup.html\noutput/new.html\n"
+    let empty: Vec<str> = []
+    assert reconcile_ledger("", "output", expected, true) == "output/index.html\noutput/new.html\noutput/dup.html\n"
+    assert reconcile_ledger("output/index.html", "output", expected, true) == "output/index.html\noutput/new.html\noutput/dup.html\n"
+    assert reconcile_ledger("output/index.html", "output", empty, true) == ""
+}

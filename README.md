@@ -23,7 +23,7 @@ Check a workflow off when it passes isolated tests with no external commands ava
 - [x] Restore [navigation and heading anchors](https://github.com/drawmeanelephant/rotkeeper-blood/issues/1) on the 86 differing docs and help pages.
 - [ ] **Next** — Verify [private comments and Markdown boundaries](https://github.com/drawmeanelephant/rotkeeper-blood/issues/4) and [template and metadata behavior](https://github.com/drawmeanelephant/rotkeeper-blood/issues/5).
 - [x] Mirror assets and maintain the [checksum ledger](https://github.com/drawmeanelephant/rotkeeper-blood/issues/2).
-- [ ] Protect [output ownership and prune stale files](https://github.com/drawmeanelephant/rotkeeper-blood/issues/3).
+- [x] Protect [output ownership and prune stale files](https://github.com/drawmeanelephant/rotkeeper-blood/issues/3).
 - [ ] Support [init and new](https://github.com/drawmeanelephant/rotkeeper-blood/issues/6) and complete [configuration, preflight and status reports](https://github.com/drawmeanelephant/rotkeeper-blood/issues/7).
 - [ ] Port [scan and glue](https://github.com/drawmeanelephant/rotkeeper-blood/issues/8), [links and accessibility audits](https://github.com/drawmeanelephant/rotkeeper-blood/issues/9), and [book, DIP, autopsy and showcase](https://github.com/drawmeanelephant/rotkeeper-blood/issues/11).
 - [ ] Verify [pack, release and bump](https://github.com/drawmeanelephant/rotkeeper-blood/issues/10), [test and smoke](https://github.com/drawmeanelephant/rotkeeper-blood/issues/12), and [standalone installation](https://github.com/drawmeanelephant/rotkeeper-blood/issues/16) across supported layouts.
@@ -33,7 +33,7 @@ Check a workflow off when it passes isolated tests with no external commands ava
 These are gaps in the [pinned Blood app inventory](https://github.com/anomalyco/blood/tree/65f0680bede8952f5e9ae001df9446efc284dfcc/apps). An empty box means there’s no dedicated equivalent in that checkout. **None of these CLI tools is required to ship Rotkeeper Blood.** Check a box only after verifying an upstream app against the relevant behavior.
 
 - [ ] **YAML queries and edits** — `yq`. Rotkeeper already reads YAML through `pkg/yaml`. Config edits still need testing.
-- [ ] **Directory synchronization** — `rsync`. Native file copies work. Checksums, deletion rules and ownership checks remain.
+- [ ] **Directory synchronization** — `rsync`. Native file copies, checksums, the ownership marker and bounded stale pruning work; remaining deletion and ownership checks belong to other workflows.
 - [ ] **Archive tools** — `tar`, `gzip`, `zip`, `unzip`, `zipinfo`. Blood provides `pkg/tar`, `std/compress/gzip` and `pkg/zip`.
 - [ ] **XML validation** — `xmllint`. Evaluate `pkg/xml` for the validation XHTML needs.
 - [ ] **Text and byte operations** — `cut`, `tr`, `uniq`, `head`, `tail`, `tee`, `cmp`.
@@ -87,6 +87,6 @@ cd "$site"
 printf '%s\n' "$site/output/index.html"
 ```
 
-Run from anywhere inside a configured site. Repeat `--page` for content-relative Markdown files or omit it to build a Markdown-only HTML site. A selected preview links to other pages by their usual names. Unselected pages may be missing. The original mixed-format site still requires the reference implementation for a complete build.
+Run from anywhere inside a configured site. Repeat `--page` for content-relative Markdown files or omit it to build a Markdown-only HTML site. A selected preview links to other pages by their usual names. Unselected pages may be missing, and a selected preview does not prune stale output or remove manifest entries. The original mixed-format site still requires the reference implementation for a complete build.
 
-Use trusted content and templates in an isolated copy. Raw HTML is enabled. Rendering replaces selected output files, copies all assets and updates bones/manifest.txt. `assets` mirrors the source asset tree, writes `bones/asset-manifest.yaml` and a timestamped report, and rotates the previous ledger into `bones/archive/`. It never deletes stale files yet. A dry run validates the plan in memory. Status accepts `--json` or `--short`. The commands accept `--verbose` and `--dry-run`. Help and version work outside a site.
+Use trusted content and templates in an isolated copy. Raw HTML is enabled. Rendering replaces selected output files, copies all assets and updates bones/manifest.txt. Real `render` and `assets` runs write an empty `.rotkeeper-generated` marker in the output root; stale `.html` pages and stale files under `output/assets/` are pruned only from a marked tree, and author source files and non-HTML output files survive. A full marked build reconciles page entries in `bones/manifest.txt`; a `--page` preview does not prune or remove entries. `assets` mirrors the source asset tree, writes `bones/asset-manifest.yaml` and a timestamped report, and rotates the previous ledger into `bones/archive/`. A dry run validates the plan in memory and writes nothing. Status accepts `--json` or `--short`. The commands accept `--verbose` and `--dry-run`. Help and version work outside a site.
