@@ -63,6 +63,7 @@ def layouts(root):
         invoke(site, "render")
         page = site / output / "index.html"
         assert page.read_text() == '<title>A &amp; B</title><p><a href="index.html?q#x">ok</a></p>\n ./assets/'
+        assert (site / output / ".rotkeeper-generated").read_bytes() == b""
         assert (site / output / "assets/raw").read_bytes() == bytes(range(256))
         assert (site / "bones/asset-manifest.yaml").read_text() == expected
         invoke(site, "render")
@@ -264,6 +265,8 @@ def assets_layouts(root):
                     for p in base.rglob("*") if p.is_file()}
 
         assert tree(native) == tree(oracle), style
+        assert (native / output_rel / ".rotkeeper-generated").read_bytes() == b""
+        assert (oracle / output_rel / ".rotkeeper-generated").read_bytes() == b""
         assert (native / "bones/asset-manifest.yaml").read_bytes() == expected
         assert (oracle / "bones/asset-manifest.yaml").read_bytes() == expected
         for site in (oracle, native):
@@ -272,6 +275,462 @@ def assets_layouts(root):
             archives = sorted((site / "bones/archive").glob("asset-manifest-*.yaml"))
             assert len(archives) == 1 and archives[0].read_bytes() == old_manifest, style
         print(f"assets fixture {style}: {len(tree(native))} assets and ledger match the reference")
+
+
+def protected_snapshot(site):
+    result = {}
+    for rel in ["output", "bones/manifest.txt", "bones/asset-manifest.yaml", "bones/archive", "bones/reports"]:
+        path = site / rel
+        if path.is_dir():
+            for key, value in snapshot(path).items():
+                result[f"{rel}/{key}"] = value
+        elif path.is_file():
+            result[rel] = (path.stat().st_mtime_ns, hashlib.sha256(path.read_bytes()).hexdigest())
+    return result
+
+
+def ownership_site(root, name):
+    site = root / name
+    for rel in ["bones/config", "bones/templates", "bones/meta", "home/content", "home/assets"]:
+        (site / rel).mkdir(parents=True)
+    (site / "bones/config/rotkeeper.yaml").write_text(
+        "layout_style: crypt\nmarkdown_extensions: [comments]\ndefault_template: test.html\n")
+    (site / "bones/templates/test.html").write_text("<title>$title$</title>$body$ $assets_root$")
+    (site / "bones/meta/index.soul.md").write_text("---\ntitle: Home Soul\n---\n")
+    (site / "bones/author.txt").write_text("author bones\n")
+    (site / "home/content/index.md").write_text("---\ntitle: Home\n---\n# Home\n")
+    (site / "home/content/other.md").write_text("---\ntitle: Other\n---\n# Other\n")
+    (site / "home/content/author-note.txt").write_text("author content\n")
+    (site / "home/assets/a.txt").write_bytes(b"alpha")
+    (site / "home/assets/nested").mkdir()
+    (site / "home/assets/nested/b.bin").write_bytes(bytes(range(256)))
+    (site / "home/assets/author.txt").write_text("author asset\n")
+    return site
+
+
+def ownership_marking_fixture(root):
+    site = ownership_site(root, "ownership-native")
+    out = site / "output"
+    (out / "assets").mkdir(parents=True)
+    (out / "stale.html").write_text("stale page")
+    (out / "author.html").write_text("author html")
+    (out / "CNAME").write_text("example.com\n")
+    (out / "robots.txt").write_text("User-agent: *\n")
+    (out / "author-notes.txt").write_text("keep me\n")
+    (out / "assets/stale.txt").write_text("stale asset")
+    (out / "assets/.DS_Store").write_text("junk")
+    sources = ["bones/config/rotkeeper.yaml", "bones/templates/test.html", "bones/meta/index.soul.md",
+               "bones/author.txt", "home/content/index.md", "home/content/other.md",
+               "home/content/author-note.txt", "home/assets/a.txt", "home/assets/nested/b.bin",
+               "home/assets/author.txt"]
+    source_before = {rel: (site / rel).read_bytes() for rel in sources}
+    before = snapshot(site)
+    invoke(site, "render", "--dry-run")
+    assert snapshot(site) == before and not (out / ".rotkeeper-generated").exists()
+    invoke(site, "render")
+    assert (out / ".rotkeeper-generated").read_bytes() == b""
+    assert (out / "index.html").read_text().startswith("<title>Home Soul</title>")
+    assert (out / "other.html").exists()
+    assert (out / "stale.html").exists() and (out / "author.html").exists()
+    assert (out / "assets/stale.txt").exists() and (out / "assets/.DS_Store").exists()
+    assert (out / "CNAME").read_text() == "example.com\n"
+    assert (out / "robots.txt").read_text() == "User-agent: *\n"
+    assert (out / "author-notes.txt").read_text() == "keep me\n"
+    assert (site / "bones/manifest.txt").read_text() == "output/index.html\noutput/other.html\n"
+    for rel, data in source_before.items():
+        assert (site / rel).read_bytes() == data, rel
+    invoke(site, "render")
+    assert not (out / "stale.html").exists() and not (out / "author.html").exists()
+    assert not (out / "assets/stale.txt").exists() and not (out / "assets/.DS_Store").exists()
+    assert (out / "CNAME").exists() and (out / "robots.txt").exists() and (out / "author-notes.txt").exists()
+    assert (out / "index.html").exists() and (out / "other.html").exists()
+    assert (site / "bones/manifest.txt").read_text() == "output/index.html\noutput/other.html\n"
+
+    (site / "home/content/other.md").unlink()
+    (site / "home/assets/nested/b.bin").unlink()
+    invoke(site, "render")
+    assert not (out / "other.html").exists()
+    assert not (out / "assets/nested/b.bin").exists()
+    assert (out / "index.html").exists()
+    assert (site / "bones/manifest.txt").read_text() == "output/index.html\n"
+    ledger = expected_ledger(site / "home/assets")
+    assert (site / "bones/asset-manifest.yaml").read_text() == ledger
+    assert "nested/b.bin" not in ledger
+    assert (out / "CNAME").exists() and (out / "robots.txt").exists() and (out / "author-notes.txt").exists()
+
+    digest = "0" * 64
+    (site / "bones/manifest.txt").write_text(
+        f"output/index.html\noutput/index.html\noutput/old.html\nbones/archive/tomb.tar.gz  {digest}\n# note\n")
+    invoke(site, "render")
+    assert (site / "bones/manifest.txt").read_text() == (
+        f"output/index.html\nbones/archive/tomb.tar.gz  {digest}\n# note\n")
+
+    (out / "assets/stale2.txt").write_text("stale2")
+    (out / "assets/.DS_Store").write_text("junk")
+    before = snapshot(site)
+    invoke(site, "assets", "--dry-run")
+    assert snapshot(site) == before and (out / "assets/stale2.txt").exists()
+    invoke(site, "assets")
+    assert not (out / "assets/stale2.txt").exists() and not (out / "assets/.DS_Store").exists()
+    assert (out / ".rotkeeper-generated").read_bytes() == b""
+    assert (out / "CNAME").exists()
+
+    (out / ".rotkeeper-generated").unlink()
+    (out / "assets/stale3.txt").write_text("stale3")
+    invoke(site, "assets")
+    assert (out / "assets/stale3.txt").exists() and (out / ".rotkeeper-generated").exists()
+    invoke(site, "assets")
+    assert not (out / "assets/stale3.txt").exists()
+    print("ownership marking fixture passed")
+
+
+def ownership_partial_fixture(root):
+    site = ownership_site(root, "ownership-partial")
+    (site / "home/content/third.md").write_text("---\ntitle: Third\n---\n# Third\n")
+    out = site / "output"
+    (out / "assets").mkdir(parents=True)
+    (out / ".rotkeeper-generated").write_text("")
+    (out / "old.html").write_text("old page")
+    (out / "other.html").write_text("old other")
+    (out / "third.html").write_text("old third")
+    (out / "assets/old.txt").write_text("old asset")
+    (site / "bones/manifest.txt").write_text(
+        "output/index.html\noutput/other.html\noutput/third.html\noutput/old.html\n")
+    (site / "home/content/index.md").write_text("---\ntitle: Home\n---\n# Updated Home\n")
+    invoke(site, "render", "--page", "index.md")
+    assert "Updated Home" in (out / "index.html").read_text()
+    assert (out / "other.html").read_text() == "old other"
+    assert (out / "third.html").read_text() == "old third"
+    assert (out / "old.html").exists()
+    assert (out / "assets/old.txt").exists()
+    assert (site / "bones/manifest.txt").read_text() == (
+        "output/index.html\noutput/other.html\noutput/third.html\noutput/old.html\n")
+    before = snapshot(site)
+    assert "expected an existing Markdown path" in invoke(
+        site, "render", "--page", "missing.md", expected=1).stderr
+    assert snapshot(site) == before
+    (site / "home/content/bad.md").write_text("%%unclosed SECRET")
+    before = snapshot(site)
+    result = invoke(site, "render", "--page", "bad.md", expected=1)
+    assert "SECRET" not in result.stderr and snapshot(site) == before
+    before = snapshot(site)
+    result = invoke(site, "render", expected=1)
+    assert "SECRET" not in result.stderr and snapshot(site) == before
+    (site / "home/content/bad.md").unlink()
+    invoke(site, "render")
+    assert not (out / "old.html").exists() and not (out / "assets/old.txt").exists()
+    assert (out / "index.html").exists() and (out / "other.html").exists() and (out / "third.html").exists()
+    assert (site / "bones/manifest.txt").read_text() == (
+        "output/index.html\noutput/other.html\noutput/third.html\n")
+    (out / ".rotkeeper-generated").unlink()
+    (out / "stale-partial.html").write_text("stale partial")
+    invoke(site, "render", "--page", "index.md")
+    assert (out / "stale-partial.html").exists() and (out / ".rotkeeper-generated").exists()
+    invoke(site, "render")
+    assert not (out / "stale-partial.html").exists()
+    print("ownership partial fixture passed")
+
+
+def ownership_failure_fixture(root):
+    site = ownership_site(root, "ownership-discovery")
+    invoke(site, "render")
+    out = site / "output"
+    (out / "stale.html").write_text("stale")
+    (site / "bones/manifest.txt").write_text("output/index.html\noutput/other.html\noutput/stale.html\n")
+    outside = root / "outside-discovery.txt"
+    outside.write_text("secret")
+    (site / "home/content/link.md").symlink_to(outside)
+    before = protected_snapshot(site)
+    result = invoke(site, "render", expected=1)
+    assert "refusing" in result.stderr and protected_snapshot(site) == before
+    assert outside.read_text() == "secret"
+    (site / "home/content/link.md").unlink()
+    os.mkfifo(site / "home/content/pipe.md")
+    before = protected_snapshot(site)
+    result = invoke(site, "render", expected=1)
+    assert "refusing" in result.stderr and protected_snapshot(site) == before
+    (site / "home/content/pipe.md").unlink()
+    (site / "home/content/secret").mkdir()
+    (site / "home/content/secret/hidden.md").write_text("hidden")
+    os.chmod(site / "home/content/secret", 0)
+    before = protected_snapshot(site)
+    try:
+        result = invoke(site, "render", expected=1)
+        assert result.stderr.strip() and protected_snapshot(site) == before
+    finally:
+        os.chmod(site / "home/content/secret", 0o755)
+    (site / "home/content/secret/hidden.md").unlink()
+    (site / "home/content/secret").rmdir()
+    (site / "home/content/bad\tname.md").write_text("bad")
+    before = protected_snapshot(site)
+    result = invoke(site, "render", expected=1)
+    assert "unsafe" in result.stderr and protected_snapshot(site) == before
+    (site / "home/content/bad\tname.md").unlink()
+
+    site = ownership_site(root, "ownership-duplicate")
+    (site / "home/content/dup.md").write_text("---\ntitle: Dup\n---\n# Dup\n")
+    (site / "home/content/dup.textile").write_text("h1. Dup\n")
+    before = protected_snapshot(site)
+    result = invoke(site, "render", expected=1)
+    assert "output collision" in result.stderr and protected_snapshot(site) == before
+    (site / "home/content/dup.textile").unlink()
+    (site / "home/content/assets").mkdir()
+    (site / "home/content/assets/page.md").write_text("---\ntitle: A\n---\n# A\n")
+    before = protected_snapshot(site)
+    result = invoke(site, "render", expected=1)
+    assert "output collision" in result.stderr and protected_snapshot(site) == before
+
+    site = ownership_site(root, "ownership-symlink")
+    invoke(site, "render")
+    out = site / "output"
+    outside = root / "outside-symlink.txt"
+    outside.write_text("secret")
+    outside_dir = root / "outside-symlink-dir"
+    outside_dir.mkdir()
+    (outside_dir / "keep.txt").write_text("keep")
+    for rel, target in [("evil.html", outside), ("evil-dir", outside_dir), ("assets/evil", outside_dir)]:
+        link = out / rel
+        link.symlink_to(target)
+        before = protected_snapshot(site)
+        result = invoke(site, "render", expected=1)
+        assert "refusing" in result.stderr and protected_snapshot(site) == before, rel
+        assert outside.read_text() == "secret" and (outside_dir / "keep.txt").read_text() == "keep"
+        link.unlink()
+    manifest = site / "bones/manifest.txt"
+    manifest_bytes = manifest.read_bytes()
+    manifest.unlink()
+    manifest.symlink_to(outside)
+    before = protected_snapshot(site)
+    result = invoke(site, "render", expected=1)
+    assert "refusing" in result.stderr and protected_snapshot(site) == before
+    assert outside.read_text() == "secret"
+    manifest.unlink()
+    manifest.write_bytes(manifest_bytes)
+    marker = out / ".rotkeeper-generated"
+    marker.unlink()
+    marker.symlink_to(outside)
+    before = protected_snapshot(site)
+    result = invoke(site, "render", expected=1)
+    assert "refusing" in result.stderr and protected_snapshot(site) == before
+    assert outside.read_text() == "secret"
+    marker.unlink()
+    marker.mkdir()
+    before = protected_snapshot(site)
+    result = invoke(site, "render", expected=1)
+    assert "expected file, found directory" in result.stderr and protected_snapshot(site) == before
+    marker.rmdir()
+    marker.write_text("")
+    backup = root / "ownership-symlink-output-backup"
+    out.rename(backup)
+    out.symlink_to(outside_dir)
+    result = invoke(site, "render", expected=1)
+    assert "refusing" in result.stderr
+    assert sorted(p.name for p in outside_dir.iterdir()) == ["keep.txt"]
+    out.unlink()
+    backup.rename(out)
+    print("ownership failure fixture passed")
+
+
+def ownership_recovery_fixture(root):
+    site = ownership_site(root, "ownership-recovery")
+    (site / "home/content/sub").mkdir()
+    (site / "home/content/sub/page.md").write_text("---\ntitle: Sub\n---\n# Sub\n")
+    out = site / "output"
+    (out / "assets").mkdir(parents=True)
+    (out / ".rotkeeper-generated").write_text("")
+    (out / "index.html").write_text("old index")
+    (out / "old.html").write_text("stale")
+    (out / "assets/old.txt").write_text("stale asset")
+    (out / "assets/a.txt").write_text("old asset")
+    (out / ".index.html.blood-tmp-999-0").write_text("leftover temp")
+    (out / "CNAME").write_text("example.com\n")
+    (site / "bones/manifest.txt").write_text(
+        "output/index.html\noutput/index.html\noutput/old.html\n")
+    invoke(site, "render")
+    assert (out / "index.html").read_text().startswith("<title>Home Soul</title>")
+    assert (out / "sub/page.html").read_text().startswith("<title>Sub</title>")
+    assert not (out / "old.html").exists() and not (out / "assets/old.txt").exists()
+    assert not (out / ".index.html.blood-tmp-999-0").exists()
+    assert (out / "CNAME").read_text() == "example.com\n"
+    assert (site / "bones/manifest.txt").read_text() == (
+        "output/index.html\noutput/other.html\noutput/sub/page.html\n")
+    assert (out / ".rotkeeper-generated").read_bytes() == b""
+
+    site = ownership_site(root, "ownership-recovery-unmarked")
+    out = site / "output"
+    (out / "assets").mkdir(parents=True)
+    (out / "index.html").write_text("old index")
+    (out / "stale.html").write_text("stale")
+    (out / "assets/stale.txt").write_text("stale asset")
+    invoke(site, "render")
+    assert (out / "stale.html").exists() and (out / "assets/stale.txt").exists()
+    assert (out / ".rotkeeper-generated").exists()
+    assert (site / "bones/manifest.txt").read_text() == "output/index.html\noutput/other.html\n"
+    invoke(site, "render")
+    assert not (out / "stale.html").exists() and not (out / "assets/stale.txt").exists()
+    assert (site / "bones/manifest.txt").read_text() == "output/index.html\noutput/other.html\n"
+
+    site = ownership_site(root, "ownership-recovery-fail")
+    (site / "home/content/sub").mkdir()
+    (site / "home/content/sub/b.md").write_text("---\ntitle: B\n---\n# B\n")
+    (site / "output/sub").mkdir(parents=True)
+    os.chmod(site / "output/sub", 0o555)
+    try:
+        invoke(site, "render", expected=1)
+        assert (site / "output/index.html").exists()
+        assert not (site / "output/sub/b.html").exists()
+        assert (site / "output/.rotkeeper-generated").exists()
+    finally:
+        os.chmod(site / "output/sub", 0o755)
+    invoke(site, "render")
+    assert (site / "output/index.html").exists() and (site / "output/sub/b.html").exists()
+    assert (site / "bones/manifest.txt").read_text() == (
+        "output/index.html\noutput/other.html\noutput/sub/b.html\n")
+    assert not list((site / "output").rglob("*.blood-tmp-*"))
+
+    site = ownership_site(root, "ownership-recovery-assets")
+    out = site / "output"
+    (out / "assets").mkdir(parents=True)
+    (out / ".rotkeeper-generated").write_text("")
+    (out / "assets/stale.txt").write_text("stale")
+    (out / "assets/.a.txt.blood-tmp-999-0").write_text("leftover temp")
+    (site / "bones/archive").mkdir(parents=True)
+    (site / "bones/archive/asset-manifest-2026-01-01_0000.yaml").write_text("# old archive\n")
+    invoke(site, "assets")
+    assert not (out / "assets/stale.txt").exists()
+    assert not (out / "assets/.a.txt.blood-tmp-999-0").exists()
+    assert (out / "assets/a.txt").read_bytes() == b"alpha"
+    assert (site / "bones/asset-manifest.yaml").read_text() == expected_ledger(site / "home/assets")
+    assert (site / "bones/archive/asset-manifest-2026-01-01_0000.yaml").read_text() == "# old archive\n"
+    assert (out / ".rotkeeper-generated").read_bytes() == b""
+    print("ownership recovery fixture passed")
+
+
+def ownership_fixture(root):
+    ownership_marking_fixture(root)
+    ownership_partial_fixture(root)
+    ownership_failure_fixture(root)
+    ownership_recovery_fixture(root)
+
+
+def ownership_differential_fixture(root):
+    oracle, native = root / "ownership-diff-oracle", root / "ownership-diff-native"
+
+    def prepare(site):
+        export(site)
+        for rel in ["home/content", "home/assets", "bones/meta", "bones/logs", "bones/tmp",
+                    "bones/archive", "bones/reports", "output"]:
+            path = site / rel
+            if path.is_dir():
+                shutil.rmtree(path)
+            elif path.exists():
+                path.unlink()
+        for rel in ["home/content", "home/assets", "bones/meta"]:
+            (site / rel).mkdir(parents=True)
+        (site / "bones/config/rotkeeper.yaml").write_text(
+            "project: Probe\nauthor: Probe\ntitle: Probe\nlayout_style: crypt\n"
+            "input_format: markdown\nrender_profile: html\nmarkdown_extensions: [comments]\n"
+            "default_template: test.html\n")
+        (site / "bones/templates/test.html").write_text("<title>$title$</title>$body$ $assets_root$")
+        (site / "home/content/index.md").write_text("---\ntitle: Home\n---\n# Home\n")
+        (site / "home/content/other.md").write_text("---\ntitle: Other\n---\n# Other\n")
+        (site / "home/assets/a.txt").write_bytes(b"alpha")
+        (site / "home/assets/nested").mkdir()
+        (site / "home/assets/nested/b.bin").write_bytes(bytes(range(256)))
+        out = site / "output"
+        (out / "assets").mkdir(parents=True)
+        (out / "stale.html").write_text("stale")
+        (out / "CNAME").write_text("example.com\n")
+        (out / "robots.txt").write_text("User-agent: *\n")
+        (out / "assets/stale.txt").write_text("stale asset")
+        (out / "assets/.DS_Store").write_text("junk")
+
+    for site in (oracle, native):
+        prepare(site)
+
+    def output_tree(site):
+        base = site / "output"
+        return {p.relative_to(base).as_posix(): p.read_bytes() for p in base.rglob("*") if p.is_file()}
+
+    def reference_render(site, expected=0):
+        result = subprocess.run(["bash", "rotkeeper.sh", "render"], cwd=site,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        if expected == 0:
+            assert result.returncode == 0, result.stderr
+        else:
+            assert result.returncode != 0, result.stdout
+        return result
+
+    reference_render(oracle)
+    invoke(native, "render")
+    assert output_tree(native) == output_tree(oracle)
+    assert (oracle / "output/.rotkeeper-generated").read_bytes() == b""
+    assert (native / "output/.rotkeeper-generated").read_bytes() == b""
+    assert (native / "output/stale.html").exists() and (native / "output/assets/stale.txt").exists()
+    assert (native / "output/CNAME").exists() and (native / "output/robots.txt").exists()
+    assert (oracle / "bones/manifest.txt").read_text() == (native / "bones/manifest.txt").read_text()
+
+    for site in (oracle, native):
+        (site / "home/content/other.md").unlink()
+        (site / "home/assets/nested/b.bin").unlink()
+    reference_render(oracle)
+    invoke(native, "render")
+    assert output_tree(native) == output_tree(oracle)
+    assert not (native / "output/other.html").exists()
+    assert not (native / "output/stale.html").exists()
+    assert not (native / "output/assets/stale.txt").exists()
+    assert not (native / "output/assets/nested/b.bin").exists()
+    assert (native / "output/CNAME").exists() and (native / "output/robots.txt").exists()
+    assert (oracle / "bones/asset-manifest.yaml").read_bytes() == (native / "bones/asset-manifest.yaml").read_bytes()
+    assert "output/other.html" in (oracle / "bones/manifest.txt").read_text().splitlines()
+    assert (native / "bones/manifest.txt").read_text() == "output/index.html\n"
+
+    for site in (oracle, native):
+        (site / "home/content/dup.md").write_text("---\ntitle: Dup\n---\n# Dup\n")
+        (site / "home/content/dup.textile").write_text("h1. Dup\n")
+    before_o, before_n = output_tree(oracle), output_tree(native)
+    reference_render(oracle, expected=1)
+    invoke(native, "render", expected=1)
+    assert output_tree(oracle) == before_o and output_tree(native) == before_n
+    for site in (oracle, native):
+        (site / "home/content/dup.md").unlink()
+        (site / "home/content/dup.textile").unlink()
+
+    for site in (oracle, native):
+        (site / "home/content/secret").mkdir()
+        (site / "home/content/secret/hidden.md").write_text("hidden")
+        os.chmod(site / "home/content/secret", 0)
+    before_o, before_n = output_tree(oracle), output_tree(native)
+    try:
+        reference_render(oracle, expected=1)
+        invoke(native, "render", expected=1)
+        assert output_tree(oracle) == before_o and output_tree(native) == before_n
+    finally:
+        for site in (oracle, native):
+            os.chmod(site / "home/content/secret", 0o755)
+    for site in (oracle, native):
+        (site / "home/content/secret/hidden.md").unlink()
+        (site / "home/content/secret").rmdir()
+
+    for site in (oracle, native):
+        (site / "home/content/sub").mkdir()
+        (site / "home/content/sub/page.md").write_text("---\ntitle: Sub\n---\n# Sub\n")
+        out = site / "output"
+        (out / "index.html").write_text("old index")
+        (out / "old.html").write_text("stale")
+        (out / "assets/old.txt").write_text("stale asset")
+        (out / "assets/a.txt").write_text("old asset")
+        (site / "bones/manifest.txt").write_text("output/index.html\noutput/old.html\n")
+    reference_render(oracle)
+    invoke(native, "render")
+    assert output_tree(native) == output_tree(oracle)
+    assert not (native / "output/old.html").exists()
+    assert not (native / "output/assets/old.txt").exists()
+    assert (native / "output/sub/page.html").exists()
+    assert (native / "output/CNAME").exists()
+    assert (native / "bones/manifest.txt").read_text() == (
+        "output/index.html\noutput/sub/page.html\n")
+    print("ownership differential fixture: marker, stale pruning and recovery match the reference")
 
 
 def export(site):
@@ -856,10 +1315,12 @@ if __name__ == "__main__":
         layouts(Path(temp))
         print("Three layout fixtures passed")
         assets_fixture(Path(temp))
+        ownership_fixture(Path(temp))
         template_fixture(Path(temp))
         markdown_fixture(Path(temp), os.getenv("DIFFERENTIAL") == "1")
         if os.getenv("DIFFERENTIAL") == "1":
             differential(Path(temp))
             assets_layouts(Path(temp))
+            ownership_differential_fixture(Path(temp))
             navigation_fixture(Path(temp))
             template_differential_fixture(Path(temp))

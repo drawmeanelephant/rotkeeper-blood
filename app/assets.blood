@@ -63,12 +63,13 @@ priv fn check_dir(root: str, path: str) -> () needs { std.sys.Fs } fails { Probl
     if inspect(root, path)? is .Some(.File) { fail error("expected directory, found file: $path") }
 }
 
-priv fn apply_assets(s: Site, plan: AssetPlan, dry: bool, verbose: bool) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+priv fn apply_assets(s: Site, plan: AssetPlan, dry: bool, verbose: bool, allow_prune: bool) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
     let l = s.dirs
     let manifest = "bones/asset-manifest.yaml"
     let archive = "bones/archive/asset-manifest-${plan.stamp}.yaml"
     let report = "bones/reports/asset-report-${plan.stamp}.yaml"
     let out_assets = "${l.output}/assets"
+    check_output(s)?
     check_dir(s.root, out_assets)?
     check_dir(s.root, "bones/archive")?
     check_dir(s.root, "bones/reports")?
@@ -76,9 +77,13 @@ priv fn apply_assets(s: Site, plan: AssetPlan, dry: bool, verbose: bool) -> u64 
     check_target(s.root, archive)?
     check_target(s.root, report)?
     for a in plan.entries { check_target(s.root, "$out_assets/${a.path}")? }
+    let planned: Set<str> = Set.new()
+    for a in plan.entries { let _ = planned.insert(a.path.clone()) }
+    let stale: Vec<str> = if allow_prune { stale_assets(s, planned)? } else { [] }
     let old_manifest = inspect(s.root, manifest)?
     if dry {
         for a in plan.entries { std.sys.Stdio.eprintln("[PLAN] asset ${a.path} → $out_assets/${a.path}") }
+        for name in stale { std.sys.Stdio.eprintln("[PLAN] prune stale asset $out_assets/$name") }
         return plan.entries.len()
     }
     std.sys.Fs.make_dir_all("${s.root}/$out_assets")?
@@ -87,6 +92,7 @@ priv fn apply_assets(s: Site, plan: AssetPlan, dry: bool, verbose: bool) -> u64 
     if old_manifest is .Some(.File) {
         std.sys.Fs.rename("${s.root}/$manifest", "${s.root}/$archive")?
     }
+    prune_output_files(s, out_assets, stale)?
     let base = "${s.root}/${l.assets}"
     let root = s.root.clone()
     for a in plan.entries {
@@ -101,6 +107,7 @@ priv fn apply_assets(s: Site, plan: AssetPlan, dry: bool, verbose: bool) -> u64 
     }
     publish(s.root, report, plan.ledger)?
     publish(s.root, manifest, plan.ledger)?
+    mark_output_generated(s)?
     plan.entries.len()
 }
 
@@ -112,7 +119,7 @@ priv fn assets_command(s: Site, dry: bool, verbose: bool) -> str needs { std.sys
         .None => fail error("assets directory not found: ${l.assets}"),
     }
     let plan = plan_assets(s, timestamp_now()?)?
-    let count = apply_assets(s, plan, dry, verbose)?
+    let count = apply_assets(s, plan, dry, verbose, true)?
     if dry { return "[DRY-RUN] $count assets, no writes\n" }
     "† Mirrored $count assets · ${l.output}/assets/\n"
 }

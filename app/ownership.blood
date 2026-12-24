@@ -1,0 +1,111 @@
+namespace rk
+
+priv const OUTPUT_MARKER: str = ".rotkeeper-generated"
+
+priv fn marker_rel(l: Layout) -> str {
+    "${l.output}/$OUTPUT_MARKER"
+}
+
+priv fn output_is_generated(s: Site) -> bool needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    inspect(s.root, marker_rel(s.dirs))? is .Some(.File)
+}
+
+priv fn check_output(s: Site) -> () needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let l = s.dirs
+    if inspect(s.root, l.output)? is .Some(.File) { fail error("expected directory, found file: ${l.output}") }
+    check_target(s.root, marker_rel(l))?
+}
+
+priv fn mark_output_generated(s: Site) -> () needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let empty: [u8] = []
+    publish(s.root, marker_rel(s.dirs), empty)?
+}
+
+priv fn is_temp_name(name: str) -> bool {
+    let leaf = std.path.file_name_in(std.path.host_flavor(), name) ?? name
+    leaf.len > 0 && leaf.byte(0) == '.' && leaf.contains(".blood-tmp-")
+}
+
+priv fn stale_pages(s: Site, expected: Set<str>) -> Vec<str> needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let stale: Vec<str> = []
+    if !output_is_generated(s)? { return stale }
+    let out = "${s.root}/${s.dirs.output}"
+    if !std.sys.Fs.exists(out)? { return stale }
+    for name in files(out)? {
+        if name.starts_with("assets/") { continue }
+        if is_temp_name(name) {
+            stale.push(name.clone())
+            continue
+        }
+        if name.ends_with(".html") && !expected.contains("${s.dirs.output}/$name") {
+            stale.push(name.clone())
+        }
+    }
+    stale
+}
+
+priv fn stale_assets(s: Site, planned: Set<str>) -> Vec<str> needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let stale: Vec<str> = []
+    if !output_is_generated(s)? { return stale }
+    let out_assets = "${s.root}/${s.dirs.output}/assets"
+    if !std.sys.Fs.exists(out_assets)? { return stale }
+    for name in files(out_assets)? {
+        if !planned.contains(name) { stale.push(name.clone()) }
+    }
+    stale
+}
+
+priv fn prune_output_files(s: Site, base_rel: str, names: Vec<str>) -> () needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    for name in names {
+        let rel = "$base_rel/$name"
+        if inspect(s.root, rel)? is .Some(.File) {
+            std.sys.Fs.remove("${s.root}/$rel")?
+        } else {
+            fail error("refusing to prune non-file: $rel")
+        }
+    }
+}
+
+priv fn has_digest_suffix(line: str) -> bool {
+    let n = line.len()
+    if n < 66 { return false }
+    if line.byte(n - 66) != ' ' || line.byte(n - 65) != ' ' { return false }
+    for i in n - 64..n {
+        let c = line.byte(i)
+        let hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+        if !hex { return false }
+    }
+    true
+}
+
+priv fn page_entry(line: str, output: str) -> bool {
+    if has_digest_suffix(line) { return false }
+    if !line.starts_with("$output/") || !line.ends_with(".html") { return false }
+    if line.starts_with("$output/assets/") { return false }
+    true
+}
+
+priv fn reconcile_ledger(existing: str, output: str, expected: Vec<str>, prune: bool) -> str {
+    let expected_set: Set<str> = Set.new()
+    for target in expected { let _ = expected_set.insert(target.clone()) }
+    let kept: Set<str> = Set.new()
+    let out = ""
+    for line in existing.lines() {
+        if prune && page_entry(line, output) {
+            if expected_set.contains(line) && !kept.contains(line) {
+                out.push("$line\n")
+                let _ = kept.insert(line.clone())
+            }
+        } else {
+            out.push("$line\n")
+            if page_entry(line, output) { let _ = kept.insert(line.clone()) }
+        }
+    }
+    for target in expected {
+        if !kept.contains(target) {
+            out.push("$target\n")
+            let _ = kept.insert(target.clone())
+        }
+    }
+    out
+}
