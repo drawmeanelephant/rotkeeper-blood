@@ -1,0 +1,2 @@
+[INFO] Native preflight passed: markdown → html
+Native preflight: PASS (markdown → html).

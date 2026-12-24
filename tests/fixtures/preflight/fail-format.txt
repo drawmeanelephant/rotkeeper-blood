@@ -1,0 +1,2 @@
+ERROR: Native preflight failed: input_format 'textile' is not supported by the native renderer (only markdown)
+Native preflight: FAIL.

@@ -2,58 +2,213 @@ namespace rk
 
 priv struct Problem { priv message: str }
 
-priv fn parse(text: str, path: str) -> yaml.Doc fails { Problem } {
-    let opts = yaml.Options.default()
-    opts.allow_duplicate_keys = false
-    yaml.parse_with(text, opts) catch {
-        yaml.Error { line, col, msg, .. } => fail Problem { message: "$path:$line:$col: $msg" }
-    }
+priv struct Outcome {
+    priv text: str,
+    priv code: u8,
 }
 
-priv const VERSION: str = "rotkeeper-blood v0.1.0-dev\n"
-priv const HELP: str = "Rotkeeper Blood · tend the necropolis\nUsage: rotkeeper-blood <command> [--dry-run] [--verbose]\n  preflight            Check site and native renderer\n  status [--short|--json]  Inspect content and output\n  render [--page PATH]  Build all or select content-relative Markdown (repeatable)\n  assets               Mirror assets and write the checksum ledger\n  help | --version\n"
+priv fn top_help(version: str) -> str {
+    let out = "rotkeeper-blood — Rotkeeper CLI v$version\n\n"
+    out.push("Usage:\n  rotkeeper-blood <command> [options]\n\n")
+    out.push("Commands:\n")
+    out.push("  preflight   Report native renderer availability and compatibility\n")
+    out.push("  status      Display environment health status reports\n")
+    out.push("  render      Convert Markdown content into HTML with the native renderer\n")
+    out.push("  assets      Mirror assets and generate a checksum manifest\n\n")
+    out.push("Examples:\n")
+    out.push("  rotkeeper-blood preflight\n")
+    out.push("  rotkeeper-blood status --short\n")
+    out.push("  rotkeeper-blood render --dry-run\n")
+    out.push("  rotkeeper-blood assets\n\n")
+    out.push("Exit codes:\n  0    Success\n  1    Unknown command or ritual failure\n")
+    out
+}
 
-priv fn run(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Problem, std.sys.IoError } {
+priv fn status_help() -> str {
+    let out = "rotkeeper-blood status — Display environment health status reports\n\n"
+    out.push("Usage:\n  rotkeeper-blood status [options]\n\n")
+    out.push("Description:\n  Reports environment health: version, layout alignment, rendered page\n  counts, freshness, and configuration. Git, script, binder and archive\n  sections are explicitly unsupported.\n\n")
+    out.push("Options:\n")
+    out.push("  --json         Emit a machine-readable JSON report\n")
+    out.push("  --short        One-line summary (version | pages | freshness | branch)\n")
+    out.push("  --dry-run      No-op flag accepted for contract consistency\n")
+    out.push("  --verbose      Detailed output\n")
+    out.push("  --help, -h     Show help\n")
+    out.push("  --version, -v  Show version and quit\n\n")
+    out.push("Examples:\n")
+    out.push("  rotkeeper-blood status           # Full health report\n")
+    out.push("  rotkeeper-blood status --short   # One-line summary\n")
+    out.push("  rotkeeper-blood status --json    # Machine-readable report\n\n")
+    out.push("Exit codes:\n  0         Success\n  nonzero   Environment error\n")
+    out
+}
+
+priv fn preflight_help(version: str) -> str {
+    let out = "rotkeeper-blood preflight — Report native renderer availability (v$version)\n\n"
+    out.push("Usage:\n  rotkeeper-blood preflight [options]\n\n")
+    out.push("Description:\n  Reports whether the native Markdown renderer is ready: validates the site\n  configuration, supported input format, render profile and markdown\n  extensions, and smoke-renders a one-heading document in memory. This is\n  the single renderer health check; render routes through the same check.\n\n")
+    out.push("Options:\n")
+    out.push("  --verbose        Show detailed findings\n")
+    out.push("  --dry-run        Report the check without running the smoke render\n")
+    out.push("  --help, -h       Show this help message and exit\n")
+    out.push("  --version, -v    Show script version and quit\n\n")
+    out.push("Examples:\n")
+    out.push("  rotkeeper-blood preflight              # Verify rendering is ready\n")
+    out.push("  rotkeeper-blood preflight --verbose    # Show discovery details\n\n")
+    out.push("Exit codes:\n  0    Rendering ready\n  1    Renderer missing or unusable (with one actionable setup message)\n")
+    out
+}
+
+priv fn render_help(version: str) -> str {
+    let out = "rotkeeper-blood render — Render Markdown tombs into HTML (v$version)\n\n"
+    out.push("Usage:\n  rotkeeper-blood render [options]\n\n")
+    out.push("Description:\n  Converts Markdown sources under the configured content directory into\n  wrapped HTML tombs under the output directory with the native renderer.\n\n")
+    out.push("Options:\n")
+    out.push("  --page PATH      Render one content-relative Markdown source (repeatable)\n")
+    out.push("  --dry-run        Preview actions without writing output\n")
+    out.push("  --verbose        Show detailed logs\n")
+    out.push("  --help, -h       Show this help message and exit\n")
+    out.push("  --version, -v    Show script version and quit\n\n")
+    out.push("Examples:\n")
+    out.push("  rotkeeper-blood render\n")
+    out.push("  rotkeeper-blood render --dry-run\n")
+    out.push("  rotkeeper-blood render --page index.md\n\n")
+    out.push("Exit codes:\n  0    Success\n  1    Render or validation failure\n")
+    out
+}
+
+priv fn assets_help(version: str) -> str {
+    let out = "rotkeeper-blood assets — Mirror assets and generate a SHA-256 manifest (v$version)\n\n"
+    out.push("Usage:\n  rotkeeper-blood assets [options]\n\n")
+    out.push("Description:\n  Enumerates the source asset tree, copies valid paths into the output\n  assets directory, and writes a path/checksum manifest. Prunes stale assets\n  only from an output tree carrying the .rotkeeper-generated ownership marker.\n\n")
+    out.push("Options:\n")
+    out.push("  --dry-run        Preview asset changes without writing\n")
+    out.push("  --verbose        Show detailed logs\n")
+    out.push("  --help, -h       Show this help message and exit\n")
+    out.push("  --version, -v    Show script version and quit\n\n")
+    out.push("Examples:\n")
+    out.push("  rotkeeper-blood assets\n")
+    out.push("  rotkeeper-blood assets --dry-run\n")
+    out.push("  rotkeeper-blood assets --dry-run --verbose\n\n")
+    out.push("Exit codes:\n  0    Success\n  1    Configuration/environment validation failure, or source assets skipped (illegal path characters)\n")
+    out
+}
+
+priv fn command_help(cmd: str, version: str) -> str {
+    if cmd == "status" { return status_help() }
+    if cmd == "preflight" { return preflight_help(version) }
+    if cmd == "render" { return render_help(version) }
+    if cmd == "assets" { return assets_help(version) }
+    top_help(version)
+}
+
+priv fn command_version(cmd: str, version: str) -> str {
+    "rotkeeper-blood $cmd v$version\n"
+}
+
+priv fn cli_version() -> str needs { std.sys.Fs, std.sys.Env } {
+    let found = discover_opt() catch {
+        Problem { .. } => .None,
+        std.sys.IoError { .. } => .None,
+    }
+    let .Some(root) = found else { return "0.1.0-dev" }
+    let info = version_info(root) catch {
+        Problem { .. } => VersionInfo { version: "unknown", source: "[not found]" },
+        std.sys.IoError { .. } => VersionInfo { version: "unknown", source: "[not found]" },
+    }
+    info.version
+}
+
+priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { Problem, std.sys.IoError } {
     let cmd = args.get(0) ?? "help"
-    if cmd == "help" || cmd == "-h" || cmd == "--help" { return HELP }
-    if cmd == "-v" || cmd == "--version" { return VERSION }
+    if cmd == "help" || cmd == "-h" || cmd == "--help" {
+        return Outcome { text: top_help(cli_version()), code: 0 }
+    }
+    if cmd == "-v" || cmd == "--version" {
+        return Outcome { text: "rotkeeper-blood v${cli_version()}\n", code: 0 }
+    }
+    if cmd == "cleanup" {
+        return Outcome { text: "ERROR: The 'cleanup' command has been permanently removed. Rotkeeper no longer owns aggressive deletion workflows.\n", code: 1 }
+    }
+    if cmd == "ingest" || cmd == "sync-inbox" {
+        return Outcome { text: "ERROR: The '$cmd' command has been permanently removed. Rotkeeper no longer owns message ingestion workflows.\n", code: 1 }
+    }
+    if cmd == "reseed" {
+        return Outcome { text: "ERROR: The 'reseed' command has been permanently removed. Rotkeeper initialization is now non-destructive and layout-driven.\n", code: 1 }
+    }
     if cmd != "status" && cmd != "preflight" && cmd != "render" && cmd != "assets" {
-        if cmd == "cleanup" || cmd == "ingest" || cmd == "sync-inbox" || cmd == "reseed" { fail error("The '$cmd' command has been permanently removed.") }
-        fail error("unknown or unimplemented command: $cmd (run rotkeeper-blood help)")
+        if cmd == "init" || cmd == "new" || cmd == "pack" || cmd == "release" || cmd == "bump" || cmd == "test" || cmd == "smoke" || cmd == "scan" || cmd == "autopsy" || cmd == "glue" || cmd == "links" || cmd == "a11y" || cmd == "showcase" || cmd == "dip" || cmd == "book" {
+            fail error("The '$cmd' command is not implemented in rotkeeper-blood yet.")
+        }
+        fail error("Unknown command: $cmd\n       Run: rotkeeper-blood help  (lists all commands)")
     }
-    let selection: Vec<str> = []
-    let value = false
+    let want_version = false
+    let want_help = false
     for i in 1..args.len() {
-        if value { selection.push(args[i].clone()); value = false; continue }
-        if cmd == "render" && args[i] == "--page" { value = true; continue }
-        let flag = args[i]
-        if flag == "-h" || flag == "--help" { return HELP }
-        if flag == "-v" || flag == "--version" { return VERSION }
-        if flag == "--dry-run" || flag == "--verbose" { continue }
-        if cmd == "status" && (flag == "--json" || flag == "--short") { continue }
-        fail error("unsupported $cmd option: $flag")
+        let a = args[i]
+        if a == "--version" || a == "-v" { want_version = true }
+        if a == "--help" || a == "-h" { want_help = true }
     }
-    if value { fail error("--page needs a content-relative Markdown path") }
-    if args.contains("--short") && args.contains("--json") { fail error("choose --short or --json") }
-    let s = if cmd == "assets" { load_common(discover()?, false)? } else { load(discover()?)? }
-    if args.contains("--verbose") {
-        if s.theme == "" { std.sys.Stdio.eprintln("[INFO] ${s.root} · ${s.dirs.style}") }
-        else { std.sys.Stdio.eprintln("[INFO] ${s.root} · ${s.dirs.style} · ${s.theme}") }
+    if want_version { return Outcome { text: command_version(cmd, cli_version()), code: 0 } }
+    if want_help { return Outcome { text: command_help(cmd, cli_version()), code: 0 } }
+    let dry = false
+    let verbose = false
+    let quiet = false
+    let json = false
+    let short = false
+    let selection: Vec<str> = []
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--dry-run" { dry = true }
+        else if a == "--verbose" { verbose = true; quiet = false }
+        else if a == "--quiet" { quiet = true }
+        else if a == "--debug" { verbose = true; quiet = false }
+        else if a == "--json" { if cmd == "status" { json = true } }
+        else if a == "--short" { if cmd == "status" { short = true } }
+        else if a == "--page" && cmd == "render" {
+            if i + 1 >= args.len() { fail error("--page needs a content-relative Markdown path") }
+            selection.push(args[i + 1].clone())
+            i += 1
+        } else if a == "--renderer" && cmd == "render" {
+            if i + 1 >= args.len() { fail error("--renderer requires an argument.") }
+            let name = args[i + 1]
+            let lowered = lower(name)
+            if lowered == "pandoc" { fail error("The Pandoc renderer has been removed. Use --renderer oliver (the default).") }
+            if lowered != "oliver" { fail error("Invalid renderer '$name'. Supported renderers: oliver") }
+            i += 1
+        } else if a.starts_with("--renderer=") && cmd == "render" {
+            let name = a[11..a.len()].clone()
+            let lowered = lower(name)
+            if lowered == "pandoc" { fail error("The Pandoc renderer has been removed. Use --renderer oliver (the default).") }
+            if lowered != "oliver" { fail error("Invalid renderer '$name'. Supported renderers: oliver") }
+        }
+        i += 1
     }
-    if cmd == "status" { return status(s, args.contains("--short"), args.contains("--json"))? }
-    if cmd == "assets" { return assets_command(s, args.contains("--dry-run"), args.contains("--verbose"))? }
-    if s.format != "markdown" || s.profile != "html" { fail error("only input_format markdown and render_profile html are implemented") }
-    if cmd == "render" { return render(s, selection, args.contains("--dry-run"), args.contains("--verbose"))? }
-    if args.contains("--dry-run") { return "[DRY-RUN] Would smoke-test native Markdown → HTML\n" }
-    if markdown("# Rotkeeper", s.extensions)? != "<h1>Rotkeeper</h1>\n" { fail error("native Markdown smoke render failed") }
-    "† Native Markdown → HTML ready · ${s.dirs.style} · ${s.theme}\n"
+    let root = discover()?
+    if cmd == "status" {
+        let s = load_site(root, false, false, false)?
+        return Outcome { text: status(s, short, json)?, code: 0 }
+    }
+    if cmd == "preflight" {
+        return preflight(root, dry, verbose, quiet)?
+    }
+    if cmd == "assets" {
+        let s = load_site(root, false, false, false)?
+        return Outcome { text: assets_command(s, dry, verbose && !quiet)?, code: 0 }
+    }
+    let s = load_site(root, true, true, true)?
+    if s.format != "markdown" { fail error("input_format '${s.format_raw}' is not supported by the native renderer (only markdown)") }
+    if s.profile != "html" { fail error("render_profile '${s.profile_raw}' is not supported by the native renderer (only html)") }
+    Outcome { text: render(s, selection, dry, verbose && !quiet)?, code: 0 }
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         try {
-            std.sys.Stdio.write_out(run(std.os.args())?)?
-            0
+            let outcome = run(std.os.args())?
+            std.sys.Stdio.write_out(outcome.text)?
+            outcome.code
         } catch {
             Problem { message } => { std.sys.Stdio.eprintln("ERROR: $message"); 1 },
             std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("ERROR: $path: $kind"); 1 },

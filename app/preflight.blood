@@ -1,0 +1,28 @@
+namespace rk
+
+priv fn preflight_fail(reason: str) -> Outcome {
+    Outcome { text: "ERROR: Native preflight failed: $reason\nNative preflight: FAIL.\n", code: 1 }
+}
+
+priv fn preflight(root: str, dry: bool, verbose: bool, quiet: bool) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Problem, std.sys.IoError } {
+    let s = load_site(root, false, false, false)?
+    if dry {
+        return Outcome {
+            text: "[DRY-RUN] Preflight would report native renderer availability and compatibility.\nNative preflight: DRY-RUN (checks skipped).\n",
+            code: 0,
+        }
+    }
+    validate_extensions(s) catch { Problem { message } => return preflight_fail(message) }
+    if s.format != "markdown" {
+        return preflight_fail("input_format '${s.format_raw}' is not supported by the native renderer (only markdown)")
+    }
+    if s.profile != "html" {
+        return preflight_fail("render_profile '${s.profile_raw}' is not supported by the native renderer (only html)")
+    }
+    let smoke = markdown("# Rotkeeper", s.extensions) catch { Problem { message } => return preflight_fail(message) }
+    if smoke != "<h1>Rotkeeper</h1>\n" { return preflight_fail("native Markdown smoke render failed") }
+    let out = ""
+    if verbose && !quiet { out.push("[INFO] Native preflight passed: markdown → html\n") }
+    out.push("Native preflight: PASS (markdown → html).\n")
+    Outcome { text: move out, code: 0 }
+}

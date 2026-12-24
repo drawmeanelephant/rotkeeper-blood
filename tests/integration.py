@@ -15,8 +15,11 @@ REFERENCE = Path(os.environ.get("ROTKEEPER_SRC", PROJECT.parent / "rotkeeper")).
 REV = "df9918a323832e0c63de133557b874d31d1fe4c6"
 
 
-def invoke(site, *args, expected=0):
-    result = subprocess.run([BINARY, *args], cwd=site, env={"PATH": "/nonexistent"},
+def invoke(site, *args, expected=0, env=None):
+    run_env = {"PATH": "/nonexistent"}
+    if env:
+        run_env.update(env)
+    result = subprocess.run([BINARY, *args], cwd=site, env=run_env,
                             text=True, capture_output=True)
     assert result.returncode == expected, (args, result.stderr, result.stdout)
     return result
@@ -212,7 +215,7 @@ def assets_fixture(root):
     shutil.rmtree(site / "home/assets")
     before = snapshot(site)
     result = invoke(site, "assets", expected=1)
-    assert "assets directory not found" in result.stderr
+    assert "Runtime readiness failure: Directory for ASSETS_DIR not found" in result.stderr
     assert snapshot(site) == before
 
     (site / "home/assets").mkdir()
@@ -756,6 +759,7 @@ def bodies(root, sources):
     content = site / "home/content"
     (site / "bones/config").mkdir(parents=True)
     (site / "bones/templates").mkdir()
+    (site / "home/assets").mkdir(parents=True)
     (site / "bones/templates/body.html").write_text("$body$")
     (site / "bones/config/rotkeeper.yaml").write_text(
         "default_template: body.html\nmarkdown_extensions: [comments, highlights, callouts]\n")
@@ -1252,6 +1256,7 @@ def markdown_fixture(root, compare_oliver):
     site = root / "markdown-golden"
     (site / "bones/config").mkdir(parents=True)
     (site / "bones/templates").mkdir()
+    (site / "home/assets").mkdir(parents=True)
     (site / "bones/templates/body.html").write_text("$body$")
     (site / "bones/config/rotkeeper.yaml").write_text(
         "default_template: body.html\nmarkdown_extensions: [comments, highlights, callouts]\n")
@@ -1276,6 +1281,7 @@ def markdown_fixture(root, compare_oliver):
     adv_site = root / "markdown-adversarial"
     (adv_site / "bones/config").mkdir(parents=True)
     (adv_site / "bones/templates").mkdir()
+    (adv_site / "home/assets").mkdir(parents=True)
     (adv_site / "bones/templates/body.html").write_text("$body$")
     (adv_site / "bones/config/rotkeeper.yaml").write_text(
         "default_template: body.html\nmarkdown_extensions: [comments, highlights, callouts]\n")
@@ -1310,6 +1316,614 @@ def markdown_fixture(root, compare_oliver):
           f"({failed} failed closed, {swallowed} swallowed by container)")
 
 
+
+SNAPSHOTS = PROJECT / "tests/fixtures"
+
+
+def assert_snapshot(name, site, text):
+    expected = (SNAPSHOTS / name).read_text()
+    if site is not None:
+        expected = expected.replace("<ROOT>", str(site.resolve()))
+    assert text == expected, f"snapshot {name} mismatch\n--- expected ---\n{expected}\n--- actual ---\n{text}"
+
+
+def write_status_site(site, style="crypt", config=None, version="0.10.0\n", content=None,
+                      assets=None, output=None, templates=None, export_ref=False,
+                      mtime=1_700_000_000, output_mtime=None):
+    if export_ref:
+        export(site)
+        for rel in ["home/content", "home/assets", "bones/templates", "bones/meta", "output",
+                    "templates", "assets", "src", "config", "dist"]:
+            path = site / rel
+            if path.is_dir():
+                shutil.rmtree(path)
+            elif path.exists():
+                path.unlink()
+    else:
+        site.mkdir(parents=True, exist_ok=True)
+    if style == "crypt":
+        dirs = ["bones/config", "bones/templates", "bones/meta", "home/content", "home/assets"]
+        content_rel, assets_rel, templates_rel, output_rel = "home/content", "home/assets", "bones/templates", "output"
+    elif style == "busy":
+        dirs = ["bones/config", "templates", "bones/meta", "home/content", "assets"]
+        content_rel, assets_rel, templates_rel, output_rel = "home/content", "assets", "templates", "output"
+    else:
+        dirs = ["bones/config", "config/templates", "bones/meta", "src/content", "src/assets"]
+        content_rel, assets_rel, templates_rel, output_rel = "src/content", "src/assets", "config/templates", "dist"
+    for rel in dirs:
+        (site / rel).mkdir(parents=True, exist_ok=True)
+    if config is None:
+        config = (f"project: Probe\nauthor: Probe\ntitle: Probe\nlayout_style: {style}\n"
+                  "input_format: markdown\nrender_profile: html\n"
+                  "markdown_extensions: [comments, highlights, callouts]\ndefault_template: test.html\n")
+    (site / "bones/config/rotkeeper.yaml").write_text(config)
+    version_path = site / "bones/config/version"
+    if version is None:
+        if version_path.exists():
+            version_path.unlink()
+    else:
+        version_path.write_text(version)
+    if templates is None:
+        templates = {"test.html": "<title>$title$</title>$body$ $assets_root$"}
+    for rel, text in templates.items():
+        path = site / templates_rel / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    if content is None:
+        content = {
+            "index.md": "---\ntitle: Home\n---\n# Home\n",
+            "docs/doc.md": "---\ntitle: Doc\nstatus: stub\n---\n# Doc\n",
+            "draft.md": "---\ntitle: Draft\nstatus: draft\n---\n# Draft\n",
+            "docs/note.textile": "h1. Note\nstatus: stub\n",
+            "recipe.cook": ">> recipe: Test\n",
+        }
+    for rel, text in content.items():
+        path = site / content_rel / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    if assets is None:
+        assets = {"a.txt": "alpha"}
+    for rel, text in assets.items():
+        path = site / assets_rel / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    if output is None:
+        output = {"index.html": "<html></html>\n"}
+    for rel, text in output.items():
+        path = site / output_rel / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    for path in (site / content_rel).rglob("*"):
+        if path.is_file():
+            os.utime(path, (mtime, mtime))
+    out_time = output_mtime if output_mtime is not None else mtime + 100
+    for path in (site / output_rel).rglob("*"):
+        if path.is_file():
+            os.utime(path, (out_time, out_time))
+    return site
+
+
+def write_paths_config(site, mode):
+    root = str(site.resolve())
+    paths = {
+        "ROOT_DIR": root, "BONES_DIR": root + "/bones", "SCRIPT_DIR": root + "/bones/scripts",
+        "CONFIG_DIR": root + "/bones/config", "LOG_DIR": root + "/bones/logs",
+        "TMP_DIR": root + "/bones/tmp", "ARCHIVE_DIR": root + "/bones/archive",
+        "RELEASE_DIR": root + "/bones/archive/releases", "REPORT_DIR": root + "/bones/reports",
+        "BOOK_REPORT_DIR": root + "/bones/book-reports", "META_DIR": root + "/bones/meta",
+        "TEMPLATE_DIR": root + "/bones/templates", "ASSETS_DIR": root + "/home/assets",
+        "CONTENT_DIR": root + "/home/content", "OUTPUT_DIR": root + "/output",
+        "DOCS_DIR": root + "/home/content/docs", "HELP_DIR": root + "/home/content/help",
+        "WEB_DIR": root + "/output",
+    }
+    if mode == "stale":
+        paths["ROOT_DIR"] = "/other/root"
+    elif mode == "extra":
+        paths["PATH"] = "/bin"
+    elif mode == "relative":
+        paths["CONTENT_DIR"] = "home/content"
+    elif mode == "escape":
+        paths["CONTENT_DIR"] = "/tmp"
+    elif mode == "missing":
+        del paths["HELP_DIR"]
+    elif mode == "multiline":
+        paths["CONTENT_DIR"] = root + "/home/content\nX=1"
+    elif mode == "nonstring":
+        paths["CONTENT_DIR"] = 42
+    elif mode == "empty":
+        paths["CONTENT_DIR"] = ""
+    elif mode == "layout":
+        paths["CONTENT_DIR"] = root + "/src/content"
+    cfg = (site / "bones/config/rotkeeper.yaml").read_text()
+    body = "".join(f"  {k}: {json.dumps(v)}\n" for k, v in paths.items())
+    (site / "bones/config/rotkeeper.yaml").write_text(cfg + "\npaths:\n" + body)
+
+
+def status_fixture(root):
+    site = write_status_site(root / "status-crypt")
+    assert_snapshot("status/crypt-status.txt", site, invoke(site, "status").stdout)
+    assert_snapshot("status/crypt-status.json", site, invoke(site, "status", "--json").stdout)
+    assert_snapshot("status/crypt-status-short.txt", site, invoke(site, "status", "--short").stdout)
+    assert invoke(site, "status", "--short", "--json").stdout == invoke(site, "status", "--json").stdout
+    assert invoke(site, "status", "--verbose").stdout == invoke(site, "status").stdout
+    assert invoke(site, "status", "--dry-run").stdout == invoke(site, "status").stdout
+    assert invoke(site, "status", "--bogus").returncode == 0
+
+    stale = write_status_site(root / "status-stale", output_mtime=1_699_999_900)
+    assert_snapshot("status/stale-status-short.txt", stale, invoke(stale, "status", "--short").stdout)
+    assert json.loads(invoke(stale, "status", "--json").stdout)["render_freshness"]["status"] == "stale"
+
+    empty_out = write_status_site(root / "status-empty-output", output={})
+    assert_snapshot("status/empty-output-status-short.txt", empty_out, invoke(empty_out, "status", "--short").stdout)
+    assert json.loads(invoke(empty_out, "status", "--json").stdout)["render_freshness"]["status"] == "empty"
+
+    empty_content = write_status_site(root / "status-empty-content", content={})
+    assert_snapshot("status/empty-content-status.txt", empty_content, invoke(empty_content, "status").stdout)
+    assert_snapshot("status/empty-content-status.json", empty_content, invoke(empty_content, "status", "--json").stdout)
+
+    no_config_dir = write_status_site(root / "status-no-config-dir")
+    shutil.rmtree(no_config_dir / "bones/config")
+    no_cfg_report = json.loads(invoke(no_config_dir, "status", "--json").stdout)
+    assert no_cfg_report["config_summary"]["status"] == "skipped"
+    assert no_cfg_report["environment"]["canonical_version"] == "unknown"
+    assert no_cfg_report["environment"]["version_source"] == "[not found]"
+    invoke(no_config_dir, "preflight")
+
+    missing_cfg = write_status_site(root / "status-missing-config")
+    (missing_cfg / "bones/config/rotkeeper.yaml").unlink()
+    assert_snapshot("status/missing-config-status.txt", missing_cfg, invoke(missing_cfg, "status").stdout)
+    assert_snapshot("status/missing-config-status.json", missing_cfg, invoke(missing_cfg, "status", "--json").stdout)
+    invoke(missing_cfg, "preflight")
+    assert_snapshot("preflight/missing-config-pass.txt", missing_cfg, invoke(missing_cfg, "preflight").stdout)
+
+    fallback = write_status_site(root / "status-fallback-config")
+    (fallback / "config").mkdir()
+    shutil.move(fallback / "bones/config/rotkeeper.yaml", fallback / "config/rotkeeper.yaml")
+    assert_snapshot("status/fallback-config-status.json", fallback, invoke(fallback, "status", "--json").stdout)
+    invoke(fallback, "preflight")
+    assert "Missing config:" in invoke(fallback, "render", "--dry-run", expected=1).stderr
+
+    scalar = write_status_site(root / "status-scalar-config", config="just text\n")
+    assert json.loads(invoke(scalar, "status", "--json").stdout)["config_summary"]["project"] == "[not set]"
+    invoke(scalar, "preflight")
+
+    edge = write_status_site(root / "status-edge-config", config=(
+        'project: ""\nauthor: false\nversion: 42\nlicense: [a, "b c"]\ninput_format: ""\n'
+        'default_template: ""\ntheme_registry:\n  default: ""\n'))
+    assert_snapshot("status/edge-config-status.json", edge, invoke(edge, "status", "--json").stdout)
+
+    unsupported = write_status_site(root / "status-unsupported-config", config=(
+        "project: Probe\nlayout_style: bogus\ninput_format: bogus\nrender_profile: bogus\n"
+        "markdown_extensions: [bogus, obsidian, math, comments, 4, true]\ndefault_template: test.html\n"))
+    result = invoke(unsupported, "status", "--json")
+    assert "Unsupported input_format 'bogus'" in result.stderr
+    assert "Unsupported render_profile 'bogus'" in result.stderr
+    assert_snapshot("status/unsupported-config-status.json", unsupported, result.stdout)
+    fail = invoke(unsupported, "preflight", expected=1)
+    assert "Native preflight: FAIL." in fail.stdout
+    assert "unknown markdown_extensions name(s): bogus obsidian (preset rejected: list individual extension names)" in fail.stdout
+    assert "unsupported markdown_extensions name(s): math" in fail.stdout
+    assert_snapshot("preflight/fail-extensions.txt", unsupported, fail.stdout)
+    dry = invoke(unsupported, "preflight", "--dry-run")
+    assert "Native preflight: DRY-RUN" in dry.stdout
+
+    for label, extra in [("scalar", "markdown_extensions: comments\n"),
+                         ("nonstring", "markdown_extensions: [comments, 4, true]\n")]:
+        s = write_status_site(root / f"status-ext-{label}", config=(
+            "project: Probe\nlayout_style: crypt\ninput_format: markdown\nrender_profile: html\n"
+            "default_template: test.html\n" + extra))
+        invoke(s, "preflight")
+        invoke(s, "status", "--json")
+
+    fmt = write_status_site(root / "status-format-textile", config=(
+        "project: Probe\nlayout_style: crypt\ninput_format: textile\nrender_profile: html\n"
+        "markdown_extensions: [comments]\ndefault_template: test.html\n"))
+    assert_snapshot("preflight/fail-format.txt", fmt, invoke(fmt, "preflight", expected=1).stdout)
+    prof = write_status_site(root / "status-profile-xhtml", config=(
+        "project: Probe\nlayout_style: crypt\ninput_format: markdown\nrender_profile: xhtml\n"
+        "markdown_extensions: [comments]\ndefault_template: test.html\n"))
+    assert_snapshot("preflight/fail-profile.txt", prof, invoke(prof, "preflight", expected=1).stdout)
+    upper = write_status_site(root / "status-upper-md", config=(
+        "project: Probe\nlayout_style: crypt\ninput_format: MARKDOWN\nrender_profile: HTML\n"
+        "markdown_extensions: [comments]\ndefault_template: test.html\n"))
+    invoke(upper, "preflight")
+
+    for label, version, env, expected in [
+        ("missing", None, None, "unknown"),
+        ("empty", "  \n", None, "unknown"),
+        ("v", "v2.3.4\n", None, "2.3.4"),
+        ("env", "0.10.0\n", {"ROTKEEPER_VERSION": "9.9.9"}, "9.9.9"),
+    ]:
+        s = write_status_site(root / f"status-version-{label}", version=version)
+        report = json.loads(invoke(s, "status", "--json", env=env).stdout)
+        assert report["environment"]["canonical_version"] == expected
+        if label == "missing":
+            assert report["environment"]["version_source"] == "[not found]"
+            assert_snapshot("status/version-missing-status-short.txt", s, invoke(s, "status", "--short", env=env).stdout)
+        if label == "env":
+            assert report["environment"]["version_source"] == "ROTKEEPER_VERSION environment override"
+            assert_snapshot("status/version-env-status-short.txt", s, invoke(s, "status", "--short", env=env).stdout)
+        assert f"v{expected}" in invoke(s, "status", "--version", env=env).stdout
+        assert f"v{expected}" in invoke(s, "--version", env=env).stdout
+
+    malformed = write_status_site(root / "status-malformed", config="project: [unclosed\n")
+    for args in [("status", "--short"), ("status", "--json"), ("preflight", "--dry-run"), ("preflight",)]:
+        result = invoke(malformed, *args, expected=1)
+        assert "YAML configuration is malformed at" in result.stderr and result.stdout == ""
+
+    for missing in ["home/content", "home/assets", "bones/templates"]:
+        s = write_status_site(root / f"status-missing-{missing.replace('/', '-')}")
+        shutil.rmtree(s / missing)
+        result = invoke(s, "status", "--short", expected=1)
+        assert "Runtime readiness failure" in result.stderr
+        invoke(s, "preflight", expected=1)
+    for optional in ["home/content/docs", "home/content/help", "bones/meta", "output"]:
+        s = write_status_site(root / f"status-optional-{optional.replace('/', '-')}")
+        path = s / optional
+        if not path.exists():
+            path.mkdir(parents=True)
+        shutil.rmtree(path)
+        invoke(s, "status", "--short")
+        invoke(s, "preflight")
+
+    for mode, expected in [("valid", 0), ("stale", 1), ("extra", 1), ("relative", 1), ("escape", 1),
+                           ("missing", 1), ("multiline", 1), ("nonstring", 1), ("empty", 1), ("layout", 1)]:
+        s = write_status_site(root / f"status-paths-{mode}")
+        write_paths_config(s, mode)
+        result = invoke(s, "status", "--short", expected=expected)
+        if mode == "stale":
+            assert "relocation" in result.stderr
+        elif mode == "extra":
+            assert "Unexpected key or non-path value" in result.stderr
+        elif mode == "relative":
+            assert "not an absolute path" in result.stderr
+        elif mode == "escape":
+            assert "escapes Root Dir" in result.stderr
+        elif mode in ("missing", "multiline", "nonstring", "empty"):
+            assert "Required env var not set" in result.stderr
+        elif mode == "layout":
+            assert "layout mismatch" in result.stderr
+
+    for style in ["busy", "sterile"]:
+        s = write_status_site(root / f"status-{style}", style=style)
+        assert_snapshot(f"status/{style}-status-short.txt", s, invoke(s, "status", "--short").stdout)
+        invoke(s, "preflight")
+
+    for label, text in [("null", "paths: null\n"), ("list", "paths: [a, b]\n"), ("scalar", "paths: foo\n")]:
+        s = write_status_site(root / f"status-paths-{label}", config="project: Probe\n" + text)
+        assert "Corrupted path cache" in invoke(s, "status", "--short", expected=1).stderr
+        invoke(s, "preflight", expected=1)
+    dup = write_status_site(root / "status-duplicate-keys", config="project: A\nproject: B\n")
+    result = invoke(dup, "status", "--short", expected=1)
+    assert "YAML configuration is malformed at" in result.stderr and "duplicate mapping key" in result.stderr
+    invoke(dup, "preflight", expected=1)
+    for label, config in [("list", "- a\n- b\n"), ("empty", "")]:
+        s = write_status_site(root / f"status-root-{label}", config=config)
+        summary = json.loads(invoke(s, "status", "--json").stdout)["config_summary"]
+        assert summary == {"status": "ok", "project": "[not set]", "author": "[not set]",
+                           "version": "[not set]", "default_template": "[not set]",
+                           "input_format": "[not set]", "license": "[not set]"}, (label, summary)
+        invoke(s, "preflight")
+
+    git_site = write_status_site(root / "status-git")
+    subprocess.run(["git", "init", "-q"], cwd=git_site, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=git_site, check=True)
+    subprocess.run(["git", "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "x"],
+                   cwd=git_site, check=True)
+    git_report = json.loads(invoke(git_site, "status", "--json").stdout)
+    assert git_report["environment"]["branch"] is None
+    assert git_report["environment"]["commit"] is None
+    assert git_report["environment"]["git_probe"]["status"] == "unsupported"
+    assert invoke(git_site, "status", "--short").stdout.rstrip().endswith("| [git unsupported]")
+
+    shell_site = write_status_site(root / "status-shell-probes")
+    (shell_site / "bones/book-reports").mkdir()
+    (shell_site / "bones/book-reports/report.md").write_text("# Report\n")
+    (shell_site / "bones/archive/releases").mkdir(parents=True)
+    (shell_site / "bones/archive/releases/site.zip").write_bytes(b"PK")
+    (shell_site / "bones/archive/tomb.tar.gz").write_bytes(b"tomb")
+    (shell_site / "bones/scripts").mkdir()
+    (shell_site / "bones/scripts/rc-status.sh").write_text("#!/bin/sh\n")
+    shell_report = json.loads(invoke(shell_site, "status", "--json").stdout)
+    for section in ["script_health", "rag_exports", "releases", "recent_tombs"]:
+        assert shell_report[section]["status"] == "unsupported", (section, shell_report[section])
+    shell_human = invoke(shell_site, "status").stdout
+    for heading in ["=== Script Health ===", "=== RAG Exports (book-reports) ===", "=== Releases ===", "=== Recent Tombs ==="]:
+        assert heading in shell_human
+    assert shell_human.count("[UNSUPPORTED]") == 4
+
+    help_site = write_status_site(root / "status-help")
+    assert_snapshot("help/top.txt", help_site, invoke(help_site, "--help").stdout)
+    assert_snapshot("help/status.txt", help_site, invoke(help_site, "status", "--help").stdout)
+    assert_snapshot("help/preflight.txt", help_site, invoke(help_site, "preflight", "--help").stdout)
+    assert_snapshot("help/render.txt", help_site, invoke(help_site, "render", "--help").stdout)
+    assert_snapshot("help/assets.txt", help_site, invoke(help_site, "assets", "--help").stdout)
+    assert invoke(help_site, "help").stdout == invoke(help_site, "--help").stdout
+    assert invoke(help_site, "status", "--version").stdout == "rotkeeper-blood status v0.10.0\n"
+    assert invoke(help_site, "--version").stdout == "rotkeeper-blood v0.10.0\n"
+    assert invoke(malformed, "status", "--help").returncode == 0
+    assert invoke(malformed, "status", "--version").returncode == 0
+    outside = root / "outside-site"
+    outside.mkdir()
+    assert invoke(outside, "--version").stdout == "rotkeeper-blood v0.1.0-dev\n"
+    assert invoke(outside, "status", "--help").returncode == 0
+    assert invoke(outside, "status", expected=1).returncode == 1
+
+    assert_snapshot("preflight/pass.txt", site, invoke(site, "preflight").stdout)
+    assert_snapshot("preflight/dry-run.txt", site, invoke(site, "preflight", "--dry-run").stdout)
+    assert_snapshot("preflight/verbose.txt", site, invoke(site, "preflight", "--verbose").stdout)
+    assert invoke(site, "preflight", "--verbose", "--quiet").stdout == invoke(site, "preflight").stdout
+    assert invoke(site, "preflight", "--bogus").returncode == 0
+
+    for command, expected_stdout in [
+        ("cleanup", "ERROR: The 'cleanup' command has been permanently removed. Rotkeeper no longer owns aggressive deletion workflows.\n"),
+        ("ingest", "ERROR: The 'ingest' command has been permanently removed. Rotkeeper no longer owns message ingestion workflows.\n"),
+        ("sync-inbox", "ERROR: The 'sync-inbox' command has been permanently removed. Rotkeeper no longer owns message ingestion workflows.\n"),
+        ("reseed", "ERROR: The 'reseed' command has been permanently removed. Rotkeeper initialization is now non-destructive and layout-driven.\n"),
+    ]:
+        result = invoke(site, command, expected=1)
+        assert result.stdout == expected_stdout and result.stderr == ""
+    unknown = invoke(site, "bogus", expected=1)
+    assert "Unknown command: bogus" in unknown.stderr and unknown.stdout == ""
+    assert "not implemented" in invoke(site, "init", expected=1).stderr
+    assert "Pandoc renderer has been removed" in invoke(site, "render", "--renderer", "pandoc", "--dry-run", expected=1).stderr
+    md_only = write_status_site(root / "status-md-only", content={"index.md": "---\ntitle: Home\n---\n# Home\n"})
+    invoke(md_only, "render", "--renderer", "oliver", "--dry-run")
+    invoke(md_only, "render", "--renderer", "OLIVER", "--dry-run")
+    invoke(md_only, "render", "--renderer=oliver", "--dry-run")
+    invoke(md_only, "render", "--bogus", "--dry-run")
+    assert "--renderer requires an argument." in invoke(md_only, "render", "--renderer", expected=1).stderr
+    assert "Invalid renderer 'bogus'" in invoke(md_only, "render", "--renderer", "bogus", "--dry-run", expected=1).stderr
+    print("status and preflight fixture passed")
+
+
+def ref_run(site, *args, env=None):
+    run_env = {"PATH": os.environ["PATH"]}
+    if env:
+        run_env.update(env)
+    return subprocess.run(["bash", "rotkeeper.sh", *args], cwd=site, env=run_env,
+                          text=True, capture_output=True)
+
+
+def normalize_root(text, site):
+    return text.replace(str(site.resolve()), "<ROOT>").replace(str(site), "<ROOT>")
+
+
+def in_scope_json(report):
+    env = report.get("environment", {})
+    return {
+        "environment": {k: env.get(k) for k in ["canonical_version", "version_source", "cwd", "branch", "commit"]},
+        "content_pulse": report.get("content_pulse"),
+        "render_freshness": report.get("render_freshness"),
+        "config_summary": report.get("config_summary"),
+    }
+
+
+def human_sections(text):
+    sections = {}
+    current = None
+    for line in text.splitlines():
+        if line.startswith("=== ") and line.endswith(" ==="):
+            current = line[4:-4]
+            sections[current] = []
+        elif current is not None:
+            sections[current].append(line)
+    return sections
+
+
+def compare_status(label, oracle, native, env=None, human=True):
+    ro = ref_run(oracle, "status", "--json", env=env)
+    rn = invoke(native, "status", "--json", env=env, expected=ro.returncode)
+    if ro.returncode == 0:
+        jo = json.loads(normalize_root(ro.stdout, oracle))
+        jn = json.loads(normalize_root(rn.stdout, native))
+        assert in_scope_json(jo) == in_scope_json(jn), (label, in_scope_json(jo), in_scope_json(jn))
+        for section in ["script_health", "rag_exports", "releases", "recent_tombs"]:
+            assert jn[section]["status"] == "unsupported", (label, section, jn[section])
+        assert jn["environment"]["git_probe"]["status"] == "unsupported"
+    else:
+        assert "YAML configuration is malformed at" in rn.stderr or "Runtime readiness failure" in rn.stderr \
+            or "relocation" in rn.stderr or "Corrupted path cache" in rn.stderr \
+            or "Structural coherence violation" in rn.stderr or "Required env var not set" in rn.stderr \
+            or "layout mismatch" in rn.stderr, (label, rn.stderr)
+    ro = ref_run(oracle, "status", "--short", env=env)
+    rn = invoke(native, "status", "--short", env=env, expected=ro.returncode)
+    if ro.returncode == 0:
+        po = normalize_root(ro.stdout, oracle).strip().split(" | ")
+        pn = normalize_root(rn.stdout, native).strip().split(" | ")
+        assert po[:3] == pn[:3], (label, po, pn)
+        assert pn[3] == "[git unsupported]", (label, pn)
+    if human and ro.returncode == 0:
+        ro = ref_run(oracle, "status", env=env)
+        rn = invoke(native, "status", env=env)
+        so = human_sections(normalize_root(ro.stdout, oracle))
+        sn = human_sections(normalize_root(rn.stdout, native))
+        for section in ["Environment", "Content Pulse", "Render Freshness", "Config Summary"]:
+            a = so[section]
+            b = sn[section]
+            if section == "Environment":
+                a = [line for line in a if not line.startswith(("Branch", "Commit"))]
+                b = [line for line in b if not line.startswith(("Branch", "Commit"))]
+            assert a == b, (label, section, a, b)
+        for section in ["Script Health", "RAG Exports (book-reports)", "Releases", "Recent Tombs"]:
+            assert any(line.startswith("[UNSUPPORTED]") for line in sn[section]), (label, section, sn[section])
+    if ro.returncode == 0 and env is None:
+        assert normalize_root(ro.stderr, oracle) == normalize_root(rn.stderr, native), (label, ro.stderr, rn.stderr)
+
+
+def compare_preflight(label, oracle, native, args=(), env=None):
+    ro = ref_run(oracle, "preflight", *args, env=env)
+    rn = invoke(native, "preflight", *args, env=env, expected=ro.returncode)
+    if ro.returncode == 0:
+        assert "Oliver preflight: PASS" in ro.stdout or "Oliver preflight: DRY-RUN" in ro.stdout, (label, ro.stdout)
+        assert "Native preflight: PASS" in rn.stdout or "Native preflight: DRY-RUN" in rn.stdout, (label, rn.stdout)
+    else:
+        assert "Oliver preflight: FAIL." in ro.stdout, (label, ro.stdout)
+        assert "Native preflight: FAIL." in rn.stdout, (label, rn.stdout)
+    if env is None:
+        assert normalize_root(ro.stderr, oracle) == normalize_root(rn.stderr, native), (label, ro.stderr, rn.stderr)
+    return ro, rn
+
+
+def status_differential_fixture(root):
+    base_oracle = root / "status-diff-base-oracle"
+    base_native = root / "status-diff-base-native"
+    write_status_site(base_oracle, export_ref=True)
+    write_status_site(base_native, export_ref=True)
+    compare_status("base", base_oracle, base_native)
+
+    def pair(label, setup, style="crypt"):
+        oracle = root / f"status-diff-{label}-oracle"
+        native = root / f"status-diff-{label}-native"
+        for site in (oracle, native):
+            write_status_site(site, style=style, export_ref=True)
+            setup(site)
+        return oracle, native
+
+    oracle, native = pair("stale", lambda s: os.utime(s / "output/index.html", (1_699_999_900,) * 2))
+    compare_status("stale", oracle, native)
+    oracle, native = pair("empty-output", lambda s: shutil.rmtree(s / "output"))
+    compare_status("empty-output", oracle, native)
+    oracle, native = pair("empty-content", lambda s: [p.unlink() for p in (s / "home/content").rglob("*") if p.is_file()])
+    compare_status("empty-content", oracle, native)
+    oracle, native = pair("missing-config", lambda s: (s / "bones/config/rotkeeper.yaml").unlink())
+    compare_status("missing-config", oracle, native)
+    def fallback(s):
+        (s / "config").mkdir()
+        shutil.move(s / "bones/config/rotkeeper.yaml", s / "config/rotkeeper.yaml")
+    oracle, native = pair("fallback-config", fallback)
+    compare_status("fallback-config", oracle, native)
+    oracle, native = pair("scalar-config", lambda s: (s / "bones/config/rotkeeper.yaml").write_text("just text\n"))
+    compare_status("scalar-config", oracle, native)
+    edge_config = ('project: ""\nauthor: false\nversion: 42\nlicense: [a, "b c"]\ninput_format: ""\n'
+                   'default_template: ""\ntheme_registry:\n  default: ""\n')
+    oracle, native = pair("edge-config", lambda s: (s / "bones/config/rotkeeper.yaml").write_text(edge_config))
+    compare_status("edge-config", oracle, native)
+    unsupported_config = ("project: Probe\nlayout_style: bogus\ninput_format: bogus\nrender_profile: bogus\n"
+                          "markdown_extensions: [bogus, obsidian, math, comments, 4, true]\ndefault_template: test.html\n")
+    oracle, native = pair("unsupported-config", lambda s: (s / "bones/config/rotkeeper.yaml").write_text(unsupported_config))
+    compare_status("unsupported-config", oracle, native)
+    oracle, native = pair("version-missing", lambda s: (s / "bones/config/version").unlink())
+    compare_status("version-missing", oracle, native)
+    oracle, native = pair("version-empty", lambda s: (s / "bones/config/version").write_text("  \n"))
+    compare_status("version-empty", oracle, native)
+    oracle, native = pair("version-v", lambda s: (s / "bones/config/version").write_text("v2.3.4\n"))
+    compare_status("version-v", oracle, native)
+    oracle, native = pair("version-env", lambda s: None)
+    compare_status("version-env", oracle, native, env={"ROTKEEPER_VERSION": "9.9.9"})
+    oracle, native = pair("malformed", lambda s: (s / "bones/config/rotkeeper.yaml").write_text("project: [unclosed\n"))
+    compare_status("malformed", oracle, native, human=False)
+    for missing in ["home/content", "home/assets", "bones/templates"]:
+        oracle, native = pair(f"missing-{missing.replace('/', '-')}", lambda s, m=missing: shutil.rmtree(s / m))
+        compare_status(f"missing-{missing}", oracle, native, human=False)
+    for mode in ["valid", "stale", "extra", "relative", "escape", "missing", "layout"]:
+        oracle, native = pair(f"paths-{mode}", lambda s, m=mode: write_paths_config(s, m))
+        compare_status(f"paths-{mode}", oracle, native, human=False)
+    oracle, native = pair("duplicate-keys", lambda s: (s / "bones/config/rotkeeper.yaml").write_text("project: A\nproject: B\n"))
+    ro = ref_run(oracle, "status", "--short")
+    rn = invoke(native, "status", "--short", expected=1)
+    assert ro.returncode == 0 and "duplicate mapping key" in rn.stderr
+    oracle, native = pair("shell-probes", lambda s: (
+        (s / "bones/book-reports").mkdir(exist_ok=True),
+        (s / "bones/book-reports/report.md").write_text("# Report\n"),
+        (s / "bones/archive/releases").mkdir(parents=True, exist_ok=True),
+        (s / "bones/archive/releases/site.zip").write_bytes(b"PK"),
+        (s / "bones/archive/tomb.tar.gz").write_bytes(b"tomb"),
+    ))
+    ro = json.loads(ref_run(oracle, "status", "--json").stdout)
+    rn = json.loads(invoke(native, "status", "--json").stdout)
+    assert ro["script_health"]["total"] >= 1 and ro["rag_exports"]["status"] == "ok"
+    assert ro["releases"]["status"] == "ok" and ro["recent_tombs"]["status"] == "ok"
+    for section in ["script_health", "rag_exports", "releases", "recent_tombs"]:
+        assert rn[section]["status"] == "unsupported"
+    for style in ["busy", "sterile"]:
+        oracle, native = pair(f"layout-{style}", lambda s: None, style=style)
+        compare_status(f"layout-{style}", oracle, native)
+
+    # preflight differential
+    oracle, native = pair("preflight-base", lambda s: None)
+    compare_preflight("base", oracle, native)
+    compare_preflight("base dry", oracle, native, ["--dry-run"])
+    compare_preflight("base verbose", oracle, native, ["--verbose"])
+    oracle, native = pair("preflight-missing-config", lambda s: (s / "bones/config/rotkeeper.yaml").unlink())
+    compare_preflight("missing config", oracle, native)
+    oracle, native = pair("preflight-malformed", lambda s: (s / "bones/config/rotkeeper.yaml").write_text("project: [unclosed\n"))
+    ro = ref_run(oracle, "preflight")
+    rn = invoke(native, "preflight", expected=1)
+    assert "YAML configuration is malformed at" in ro.stderr and "YAML configuration is malformed at" in rn.stderr
+    oracle, native = pair("preflight-missing-content", lambda s: shutil.rmtree(s / "home/content"))
+    ro = ref_run(oracle, "preflight")
+    rn = invoke(native, "preflight", expected=1)
+    assert "Runtime readiness failure" in ro.stderr and "Runtime readiness failure" in rn.stderr
+    oracle, native = pair("preflight-ext-unknown", lambda s: (s / "bones/config/rotkeeper.yaml").write_text(
+        "project: Probe\nlayout_style: crypt\ninput_format: markdown\nrender_profile: html\n"
+        "markdown_extensions: [comments, bogus, obsidian]\ndefault_template: test.html\n"))
+    ro = ref_run(oracle, "preflight")
+    rn = invoke(native, "preflight", expected=1)
+    core = "invalid markdown_extensions in config: unknown markdown_extensions name(s): bogus obsidian (preset rejected: list individual extension names)"
+    assert core in ro.stdout and core in rn.stdout, (ro.stdout, rn.stdout)
+    compare_preflight("ext unknown dry", oracle, native, ["--dry-run"])
+    oracle, native = pair("preflight-ext-scalar", lambda s: (s / "bones/config/rotkeeper.yaml").write_text(
+        "project: Probe\nlayout_style: crypt\ninput_format: markdown\nrender_profile: html\n"
+        "markdown_extensions: comments\ndefault_template: test.html\n"))
+    compare_preflight("ext scalar", oracle, native)
+    oracle, native = pair("preflight-ext-nonstring", lambda s: (s / "bones/config/rotkeeper.yaml").write_text(
+        "project: Probe\nlayout_style: crypt\ninput_format: markdown\nrender_profile: html\n"
+        "markdown_extensions: [comments, 4, true]\ndefault_template: test.html\n"))
+    compare_preflight("ext nonstring", oracle, native)
+    for label, extra in [("textile", "input_format: textile\n"), ("cooklang", "input_format: cooklang\n"),
+                         ("xhtml", "render_profile: xhtml\n")]:
+        oracle, native = pair(f"preflight-{label}", lambda s, e=extra: (s / "bones/config/rotkeeper.yaml").write_text(
+            "project: Probe\nlayout_style: crypt\ndefault_template: test.html\nmarkdown_extensions: [comments]\n" + e))
+        ro = ref_run(oracle, "preflight")
+        rn = invoke(native, "preflight", expected=1)
+        assert ro.returncode == 0 and "Oliver preflight: PASS" in ro.stdout
+        assert "Native preflight: FAIL." in rn.stdout and "not supported by the native renderer" in rn.stdout
+    oracle, native = pair("preflight-upper-md", lambda s: (s / "bones/config/rotkeeper.yaml").write_text(
+        "project: Probe\nlayout_style: crypt\ninput_format: MARKDOWN\nrender_profile: html\n"
+        "markdown_extensions: [comments]\ndefault_template: test.html\n"))
+    ro = ref_run(oracle, "preflight")
+    rn = invoke(native, "preflight")
+    assert ro.returncode == 1 and rn.returncode == 0
+    oracle, native = pair("preflight-upper-xhtml", lambda s: (s / "bones/config/rotkeeper.yaml").write_text(
+        "project: Probe\nlayout_style: crypt\ninput_format: markdown\nrender_profile: XHTML\n"
+        "markdown_extensions: [comments]\ndefault_template: test.html\n"))
+    ro = ref_run(oracle, "preflight")
+    rn = invoke(native, "preflight", expected=1)
+    assert ro.returncode == 0 and "Native preflight: FAIL." in rn.stdout
+
+    # help and version provenance
+    for args in [("status", "--help"), ("preflight", "--help")]:
+        ro = ref_run(base_oracle, *args)
+        rn = invoke(base_native, *args)
+        assert ro.returncode == rn.returncode == 0
+        opts_o = sorted(flag for line in ro.stdout.splitlines() if line.startswith("  --")
+                        for flag in re.findall(r"--[a-z-]+", line))
+        opts_n = sorted(flag for line in rn.stdout.splitlines() if line.startswith("  --")
+                        for flag in re.findall(r"--[a-z-]+", line))
+        assert opts_o == opts_n, (args, opts_o, opts_n)
+        assert "Exit codes:" in ro.stdout and "Exit codes:" in rn.stdout
+    for args in [("status", "--version"), ("preflight", "--version"), ("--version",)]:
+        ro = ref_run(base_oracle, *args)
+        rn = invoke(base_native, *args)
+        assert ro.returncode == rn.returncode == 0
+        assert ro.stdout.strip().endswith("v0.10.0") and rn.stdout.strip().endswith("v0.10.0")
+    for command in ["cleanup", "ingest", "sync-inbox", "reseed"]:
+        ro = ref_run(base_oracle, command)
+        rn = invoke(base_native, command, expected=1)
+        assert ro.returncode == rn.returncode == 1
+        assert ro.stdout == rn.stdout
+    ro = ref_run(base_oracle, "bogus")
+    rn = invoke(base_native, "bogus", expected=1)
+    assert ro.returncode == rn.returncode == 1
+    assert "Unknown command: bogus" in ro.stderr and "Unknown command: bogus" in rn.stderr
+    for args in [("status", "--bogus"), ("status", "--short", "--json"), ("preflight", "--bogus")]:
+        ro = ref_run(base_oracle, *args)
+        rn = invoke(base_native, *args)
+        assert ro.returncode == rn.returncode == 0, args
+    print("status and preflight differential fixture passed")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="rotkeeper-blood-") as temp:
         layouts(Path(temp))
@@ -1317,6 +1931,7 @@ if __name__ == "__main__":
         assets_fixture(Path(temp))
         ownership_fixture(Path(temp))
         template_fixture(Path(temp))
+        status_fixture(Path(temp))
         markdown_fixture(Path(temp), os.getenv("DIFFERENTIAL") == "1")
         if os.getenv("DIFFERENTIAL") == "1":
             differential(Path(temp))
@@ -1324,3 +1939,4 @@ if __name__ == "__main__":
             ownership_differential_fixture(Path(temp))
             navigation_fixture(Path(temp))
             template_differential_fixture(Path(temp))
+            status_differential_fixture(Path(temp))

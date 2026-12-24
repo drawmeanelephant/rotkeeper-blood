@@ -1,0 +1,24 @@
+rotkeeper-blood assets — Mirror assets and generate a SHA-256 manifest (v0.10.0)
+
+Usage:
+  rotkeeper-blood assets [options]
+
+Description:
+  Enumerates the source asset tree, copies valid paths into the output
+  assets directory, and writes a path/checksum manifest. Prunes stale assets
+  only from an output tree carrying the .rotkeeper-generated ownership marker.
+
+Options:
+  --dry-run        Preview asset changes without writing
+  --verbose        Show detailed logs
+  --help, -h       Show this help message and exit
+  --version, -v    Show script version and quit
+
+Examples:
+  rotkeeper-blood assets
+  rotkeeper-blood assets --dry-run
+  rotkeeper-blood assets --dry-run --verbose
+
+Exit codes:
+  0    Success
+  1    Configuration/environment validation failure, or source assets skipped (illegal path characters)
