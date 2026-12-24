@@ -8,12 +8,16 @@ Commands:
   status      Display environment health status reports
   render      Convert Markdown content into HTML with the native renderer
   assets      Mirror assets and generate a checksum manifest
+  links       Audit rendered HTML links and local asset references
+  a11y        Audit theme accessibility: contrast, focus states, legibility
 
 Examples:
   rotkeeper-blood preflight
   rotkeeper-blood status --short
   rotkeeper-blood render --dry-run
   rotkeeper-blood assets
+  rotkeeper-blood links --verbose
+  rotkeeper-blood a11y --json
 
 Exit codes:
   0    Success

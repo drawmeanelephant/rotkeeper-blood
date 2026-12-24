@@ -1,0 +1,122 @@
+namespace rk
+
+test "attribute entity decoding follows Python HTMLParser rules" {
+    assert html_unescape("&amp;") == "&"
+    assert html_unescape("&amp") == "&"
+    assert html_unescape("&amp=") == "&amp="
+    assert html_unescape("&ampb") == "&ampb"
+    assert html_unescape("&copy=2") == "&copy=2"
+    assert html_unescape("&copy") == "©"
+    assert html_unescape("&copy;") == "©"
+    assert html_unescape("&copyb") == "&copyb"
+    assert html_unescape("&copy_") == "©_"
+    assert html_unescape("&copy1") == "&copy1"
+    assert html_unescape("&notit;") == "&notit;"
+    assert html_unescape("&notin;") == "∉"
+    assert html_unescape("&notin") == "&notin"
+    assert html_unescape("&notin=") == "&notin="
+    assert html_unescape("&alpha;") == "α"
+    assert html_unescape("&Aacute;") == "Á"
+    assert html_unescape("&NotEqualTilde;") == "≂̸"
+    assert html_unescape("&#38;") == "&"
+    assert html_unescape("&#38") == "&"
+    assert html_unescape("&#38=") == "&="
+    assert html_unescape("&#38b") == "&b"
+    assert html_unescape("&#x26b") == "ɫ"
+    assert html_unescape("&#x26g") == "&g"
+    assert html_unescape("&#128;") == "€"
+    assert html_unescape("&#x80;") == "€"
+    assert html_unescape("&#0;") == "�"
+    assert html_unescape("&#x110000;") == "�"
+    assert html_unescape("&#xD800;") == "�"
+    assert html_unescape("&#1;") == ""
+    assert html_unescape("&#13;") == "\r"
+    assert html_unescape("&#xFDD0;") == ""
+    assert html_unescape("&#x10FFFF;") == ""
+    assert html_unescape("&#999999999999999999999;") == "�"
+    assert html_unescape("a&b") == "a&b"
+    assert html_unescape("&;") == "&;"
+}
+
+test "URL splitting and unquoting match urllib" {
+    let p = url_split("  http://example.com/x?q#f  ")
+    assert p.scheme == "http" && p.netloc == "example.com" && p.path == "/x" && p.fragment == "f"
+    let q = url_split("//host/path?q#f")
+    assert q.scheme == "" && q.netloc == "host" && q.path == "/path" && q.fragment == "f"
+    let r = url_split("///target.html")
+    assert r.scheme == "" && r.netloc == "" && r.path == "/target.html"
+    let s = url_split("a%20b.html?x#y")
+    assert s.path == "a%20b.html" && s.fragment == "y"
+    assert url_split("mailto:a@b").scheme == "mailto"
+    assert url_split("a_b:x").scheme == ""
+    assert url_split("a+b:x").scheme == "a+b"
+    assert url_split("a.b-c:x").scheme == "a.b-c"
+    assert url_split("1a:b").scheme == ""
+    let t = url_split("\t\n http://x \r")
+    assert t.scheme == "http" && t.netloc == "x"
+    assert url_split("a\tb\nc\rd").path == "abcd"
+    assert url_split("target.html#").fragment == ""
+    assert url_split("#frag").path == "" && url_split("#frag").fragment == "frag"
+    assert url_split("?q").path == "" && url_split("?q").fragment == ""
+    assert url_unquote("%E2%9C%93") == "✓"
+    assert url_unquote("%FF") == "�"
+    assert url_unquote("%2F") == "/"
+    assert url_unquote("%252F") == "%2F"
+    assert url_unquote("%zz") == "%zz"
+    assert url_unquote("%2") == "%2"
+    assert url_unquote("%") == "%"
+    assert url_unquote("a+b") == "a+b"
+}
+
+test "HTML scanning collects links, ids and raw text boundaries" {
+    let scan = html_scan("<a href=\"x.html#f\">x</a>\n<link rel=stylesheet href=\"y.css\">\n<img src=\"z.png\">\n<script src=\"s.js\"></script>\n<div href=\"no\"></div>\n<a name=\"n\"></a><span id=\"i\"></span>")
+    assert scan.links.len() == 4
+    assert scan.links.get(0)?.raw == "x.html#f" && scan.links.get(0)?.line == 1
+    assert scan.links.get(1)?.raw == "y.css" && scan.links.get(1)?.line == 2
+    assert scan.links.get(2)?.raw == "z.png" && scan.links.get(2)?.line == 3
+    assert scan.links.get(3)?.raw == "s.js" && scan.links.get(3)?.line == 4
+    assert scan.ids.contains("n") && scan.ids.contains("i")
+    let dup = html_scan("<a href=\"one\" href=\"two\">")
+    assert dup.links.len() == 1 && dup.links.get(0)?.raw == "two"
+    let upper = html_scan("<A HREF=\"X\">")
+    assert upper.links.len() == 1 && upper.links.get(0)?.raw == "X"
+    let ent = html_scan("<a href=\"a&amp;b\">")
+    assert ent.links.get(0)?.raw == "a&b"
+    let raw = html_scan("<script><a href=\"no\"></script><textarea><a href=\"no2\"></textarea><a href=\"yes\"><plaintext><a href=\"no3\">")
+    assert raw.links.len() == 1 && raw.links.get(0)?.raw == "yes"
+    let swallowed = html_scan("<plaintext><a href=\"no3\"><a href=\"yes\">")
+    assert swallowed.links.is_empty()
+    let noscript = html_scan("<noscript><a href=\"yes\"></noscript>")
+    assert noscript.links.len() == 1 && noscript.links.get(0)?.raw == "yes"
+    let comments = html_scan("<!-- <a href=\"no\"> --><!--><a href=\"yes\"><!---><a href=\"yes2\">")
+    assert comments.links.len() == 2 && comments.links.get(0)?.raw == "yes" && comments.links.get(1)?.raw == "yes2"
+    let malformed = html_scan("<a href=\"x\" <b>\n<a href=\"y\" foo=\"bar\"\n<a href=\"z\" foo=\"bar\" >")
+    assert malformed.links.len() == 2 && malformed.links.get(0)?.raw == "x" && malformed.links.get(1)?.raw == "z"
+    let lines = html_scan("<a\nhref=\"x\">\n<a href=\"y\">")
+    assert lines.links.get(0)?.line == 1 && lines.links.get(1)?.line == 3
+}
+
+test "line splitting, whitespace and excerpts follow Python text semantics" {
+    let lines = html_split_lines("a\r\nb\rc\u{b}d\u{c}e\u{1c}f\u{1d}g\u{1e}h\u{85}i\u{2028}j\u{2029}k")
+    assert lines.len() == 11
+    assert lines.get(0)? == "a" && lines.get(1)? == "b" && lines.get(2)? == "c"
+    assert lines.get(3)? == "d" && lines.get(4)? == "e" && lines.get(5)? == "f"
+    assert lines.get(6)? == "g" && lines.get(7)? == "h" && lines.get(8)? == "i"
+    assert lines.get(9)? == "j" && lines.get(10)? == "k"
+    assert html_strip_ws("\u{a0}\u{2003}x\u{2028}\u{1c}") == "x"
+    assert html_strip_ws("\u{180e}x\u{200b}\u{feff}") == "\u{180e}x\u{200b}\u{feff}"
+    assert html_sanitize_raw(" a\tb\nc ") == "a b c"
+    let long_line = "\u{a0}\t"
+    for i in 0..130 { long_line.push("x") }
+    long_line.push("\u{a0}")
+    let excerpt = html_excerpt(html_split_lines(long_line), 1)
+    assert excerpt.len() == 120 && excerpt.starts_with("x") && !excerpt.contains("\t")
+    assert html_excerpt(html_split_lines("a\rb"), 1) == "a"
+    assert html_excerpt(html_split_lines("a\rb"), 2) == "b"
+    assert audit_normalize_newlines("a\r\nb\rc\n") == "a\nb\nc\n"
+    assert audit_path_less("a/b/c.html", "a/b.html")
+    assert !audit_path_less("a/b.html", "a/b/c.html")
+    assert audit_has_html_suffix("x.HTML") && !audit_has_html_suffix(".html")
+    assert links_strip_nul("a\u{0}b") == "ab"
+    assert links_json_escape("a\"b\\c\n\t\u{1}é") == "a\\\"b\\\\c\\n\\t\\u0001é"
+}

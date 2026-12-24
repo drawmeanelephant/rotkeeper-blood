@@ -1,0 +1,726 @@
+namespace rk
+
+priv struct HtmlAttr {
+    priv name: str,
+    priv value: Option<str>,
+}
+
+priv struct RawLink {
+    priv tag: str,
+    priv raw: str,
+    priv line: u64,
+}
+
+priv struct HtmlScan {
+    priv links: Vec<RawLink>,
+    priv ids: Set<str>,
+}
+
+priv fn html_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 12
+}
+
+priv fn ascii_alpha(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+priv fn ascii_alnum(b: u8) -> bool {
+    ascii_alpha(b) || (b >= '0' && b <= '9')
+}
+
+priv fn hex_val(b: u8) -> i32 {
+    if b >= '0' && b <= '9' { return (b - '0').to_i32() }
+    if b >= 'a' && b <= 'f' { return (b - 'a').to_i32() + 10 }
+    if b >= 'A' && b <= 'F' { return (b - 'A').to_i32() + 10 }
+    -1
+}
+
+priv fn html_find_byte(s: str, b: u8, from: u64) -> Option<u64> {
+    let i = from
+    while i < s.len() {
+        if s.byte(i) == b { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn html_find_sub(s: str, needle: str, from: u64) -> Option<u64> {
+    if needle == "" { return .Some(from) }
+    if from >= s.len() { return .None }
+    let pos = s.find_from(needle, from) catch { std.NotFound { .. } => return .None }
+    .Some(pos)
+}
+
+priv fn html_starts_at(s: str, at: u64, lit: str) -> bool {
+    if at + lit.len() > s.len() { return false }
+    for k in 0..lit.len() {
+        if s.byte(at + k) != lit.byte(k) { return false }
+    }
+    true
+}
+
+priv fn html_ends_at_ci(s: str, at: u64, lit: str) -> bool {
+    if at + lit.len() > s.len() { return false }
+    for k in 0..lit.len() {
+        let a = s.byte(at + k)
+        let b = lit.byte(k)
+        let al = if a >= 'A' && a <= 'Z' { a + 32 } else { a }
+        let bl = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+        if al != bl { return false }
+    }
+    true
+}
+
+priv fn html_count_newlines(s: str, from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    let i = from
+    let end = if to > s.len() { s.len() } else { to }
+    while i < end {
+        if s.byte(i) == '\n' { n += 1 }
+        i += 1
+    }
+    n
+}
+
+priv fn py_ws(c: u32) -> bool {
+    if c >= 9 && c <= 13 { return true }
+    if c >= 0x1C && c <= 0x20 { return true }
+    if c == 0x85 || c == 0xA0 || c == 0x1680 { return true }
+    if c >= 0x2000 && c <= 0x200A { return true }
+    if c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000 { return true }
+    false
+}
+
+priv fn py_ws_len(s: str, at: u64) -> u64 {
+    if at >= s.len() { return 0 }
+    let d = std.text.decode_char(s, at)
+    if py_ws(d.c) { d.len } else { 0 }
+}
+
+priv fn py_ws_at(s: str, at: u64) -> bool {
+    py_ws_len(s, at) > 0
+}
+
+priv fn py_prev_start(s: str, end: u64, floor: u64) -> u64 {
+    let prev = end - 1
+    while prev > floor && (s.byte(prev) & 0xC0) == 0x80 { prev -= 1 }
+    prev
+}
+
+priv fn py_ws_before(s: str, at: u64) -> bool {
+    if at == 0 { return false }
+    let prev = py_prev_start(s, at, 0)
+    let d = std.text.decode_char(s, prev)
+    py_ws(d.c)
+}
+
+priv fn py_word_char(c: u32) -> bool {
+    if c < 128 { return ascii_alnum(c.to_u8()) || c == 95 }
+    if py_ws(c) { return false }
+    if c >= 0x2000 && c <= 0x206F { return false }
+    if c >= 0x20A0 && c <= 0x20CF { return false }
+    if c >= 0x2190 && c <= 0x2BFF { return false }
+    if c >= 0x1F000 && c <= 0x1FAFF { return false }
+    if c >= 0x3000 && c <= 0x303F { return false }
+    if c >= 0xFF00 && c <= 0xFF0F { return false }
+    true
+}
+
+priv fn html_strip_ws(s: str) -> str {
+    let start: u64 = 0
+    let end: u64 = s.len()
+    while start < end {
+        let d = std.text.decode_char(s, start)
+        if py_ws(d.c) { start += d.len } else { break }
+    }
+    while end > start {
+        let prev = end - 1
+        while prev > start && (s.byte(prev) & 0xC0) == 0x80 { prev -= 1 }
+        let d = std.text.decode_char(s, prev)
+        if py_ws(d.c) { end = prev } else { break }
+    }
+    if start == 0 && end == s.len() { return s.clone() }
+    s[start..end].clone()
+}
+
+priv fn html_take_chars(s: str, limit: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c: u32 in s.chars() {
+        if n >= limit { break }
+        std.text.push_scalar(mut out, c)
+        n += 1
+    }
+    out
+}
+
+priv fn html_sanitize_raw(raw: str) -> str {
+    let out = ""
+    for c: u32 in raw.chars() {
+        if c == 9 || c == 10 { std.text.push_scalar(mut out, 32) } else { std.text.push_scalar(mut out, c) }
+    }
+    html_strip_ws(out)
+}
+
+priv fn html_split_lines(text: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    let start: u64 = 0
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        let b = text.byte(i)
+        let mut_break: bool = false
+        let mut_skip: u64 = 1
+        if b == '\r' {
+            mut_break = true
+            if i + 1 < n && text.byte(i + 1) == '\n' { mut_skip = 2 }
+        } else if b == '\n' || b == 11 || b == 12 || b == 28 || b == 29 || b == 30 {
+            mut_break = true
+        } else if b == 0xC2 && i + 1 < n && text.byte(i + 1) == 0x85 {
+            mut_break = true
+            mut_skip = 2
+        } else if b == 0xE2 && i + 2 < n && text.byte(i + 1) == 0x80 && (text.byte(i + 2) == 0xA8 || text.byte(i + 2) == 0xA9) {
+            mut_break = true
+            mut_skip = 3
+        }
+        if mut_break {
+            lines.push(text[start..i].clone())
+            i += mut_skip
+            start = i
+        } else {
+            i += 1
+        }
+    }
+    if start < n { lines.push(text[start..n].clone()) }
+    lines
+}
+
+priv fn html_excerpt(lines: Vec<str>, lineno: u64) -> str {
+    if lineno < 1 || lineno > lines.len() { return "" }
+    let line = lines[lineno - 1]
+    let trimmed = html_strip_ws(line)
+    let cut = html_take_chars(trimmed, 120)
+    let out = ""
+    for c: u32 in cut.chars() {
+        if c == 9 { std.text.push_scalar(mut out, 32) }
+        else if c == 13 { continue }
+        else { std.text.push_scalar(mut out, c) }
+    }
+    out
+}
+
+priv fn html_invalid_codepoint(cp: u32) -> bool {
+    if cp >= 1 && cp <= 8 { return true }
+    if cp == 11 { return true }
+    if cp >= 14 && cp <= 31 { return true }
+    if cp == 127 { return true }
+    if cp >= 0xFDD0 && cp <= 0xFDEF { return true }
+    if (cp & 0xFFFF) >= 0xFFFE { return true }
+    false
+}
+
+priv fn html_invalid_charref(cp: u32) -> Option<u32> {
+    if cp == 0 { return .Some(0xFFFD) }
+    if cp == 13 { return .Some(13) }
+    if cp == 128 { return .Some(0x20AC) }
+    if cp == 129 { return .Some(0x81) }
+    if cp == 130 { return .Some(0x201A) }
+    if cp == 131 { return .Some(0x0192) }
+    if cp == 132 { return .Some(0x201E) }
+    if cp == 133 { return .Some(0x2026) }
+    if cp == 134 { return .Some(0x2020) }
+    if cp == 135 { return .Some(0x2021) }
+    if cp == 136 { return .Some(0x02C6) }
+    if cp == 137 { return .Some(0x2030) }
+    if cp == 138 { return .Some(0x0160) }
+    if cp == 139 { return .Some(0x2039) }
+    if cp == 140 { return .Some(0x0152) }
+    if cp == 141 { return .Some(0x8D) }
+    if cp == 142 { return .Some(0x017D) }
+    if cp == 143 { return .Some(0x8F) }
+    if cp == 144 { return .Some(0x90) }
+    if cp == 145 { return .Some(0x2018) }
+    if cp == 146 { return .Some(0x2019) }
+    if cp == 147 { return .Some(0x201C) }
+    if cp == 148 { return .Some(0x201D) }
+    if cp == 149 { return .Some(0x2022) }
+    if cp == 150 { return .Some(0x2013) }
+    if cp == 151 { return .Some(0x2014) }
+    if cp == 152 { return .Some(0x02DC) }
+    if cp == 153 { return .Some(0x2122) }
+    if cp == 154 { return .Some(0x0161) }
+    if cp == 155 { return .Some(0x203A) }
+    if cp == 156 { return .Some(0x0153) }
+    if cp == 157 { return .Some(0x9D) }
+    if cp == 158 { return .Some(0x017E) }
+    if cp == 159 { return .Some(0x0178) }
+    .None
+}
+
+priv fn html_unescape(s: str) -> str {
+    if !s.contains("&") { return s.clone() }
+    let out = ""
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        if s.byte(i) != '&' {
+            let d = std.text.decode_char(s, i)
+            std.text.push_char(mut out, d.c)
+            i += d.len
+            continue
+        }
+        let j = i + 1
+        if j < n && s.byte(j) == '#' {
+            let k = j + 1
+            let hex = k < n && (s.byte(k) == 'x' || s.byte(k) == 'X')
+            if hex { k += 1 }
+            let digits_start = k
+            let val: u64 = 0
+            let overflow = false
+            while k < n {
+                let b = s.byte(k)
+                let d = if hex { hex_val(b) } else if b >= '0' && b <= '9' { (b - '0').to_i32() } else { -1 }
+                if d < 0 { break }
+                if !overflow {
+                    val = val * (if hex { 16 } else { 10 }) + d.to_u64()
+                    if val > 0x10FFFF { overflow = true }
+                }
+                k += 1
+            }
+            if k > digits_start {
+                let eq = false
+                if k < n && s.byte(k) == ';' { k += 1 }
+                else if k < n && s.byte(k) == '=' { eq = true; k += 1 }
+                let cp: u32 = if overflow { 0xFFFD } else { val.to_u32() }
+                if html_invalid_charref(cp) is .Some(mapped) {
+                    std.text.push_scalar(mut out, mapped)
+                } else if cp >= 0xD800 && cp <= 0xDFFF {
+                    std.text.push_scalar(mut out, 0xFFFD)
+                } else if html_invalid_codepoint(cp) {
+                } else {
+                    std.text.push_scalar(mut out, cp)
+                }
+                if eq { out.push("=") }
+                i = k
+                continue
+            }
+            out.push("&")
+            i += 1
+            continue
+        }
+        if j < n && ascii_alpha(s.byte(j)) {
+            let k = j
+            while k < n && ascii_alnum(s.byte(k)) { k += 1 }
+            let eq = false
+            if k < n && s.byte(k) == ';' { k += 1 }
+            else if k < n && s.byte(k) == '=' { eq = true; k += 1 }
+            if !eq {
+                let name = s[j..k].clone()
+                if html_entity_lookup(name) is .Some(rep) {
+                    out.push(rep)
+                    i = k
+                    continue
+                }
+            }
+        }
+        out.push("&")
+        i += 1
+    }
+    out
+}
+
+priv fn html_attr_lookup(attrs: Vec<HtmlAttr>, name: str) -> Option<str> {
+    let found: Option<str> = .None
+    for a in attrs {
+        if a.name == name {
+            found = a.value.clone()
+        }
+    }
+    found
+}
+
+priv fn html_scan(text: str) -> HtmlScan {
+    let links: Vec<RawLink> = []
+    let ids: Set<str> = Set.new()
+    let n = text.len()
+    let pos: u64 = 0
+    let line: u64 = 1
+    while pos < n {
+        let lt = html_find_byte(text, '<', pos) ?? n
+        line += html_count_newlines(text, pos, lt)
+        pos = lt
+        if pos >= n { break }
+        if html_starts_at(text, pos, "<!--") {
+            let next = n
+            if pos + 4 < n && text.byte(pos + 4) == '>' {
+                next = pos + 5
+            } else if pos + 5 < n && text.byte(pos + 4) == '-' && text.byte(pos + 5) == '>' {
+                next = pos + 6
+            } else {
+                let close = html_find_sub(text, "-->", pos + 4)
+                let bang = html_find_sub(text, "--!>", pos + 4)
+                let mut_end: Option<u64> = .None
+                if close is .Some(c) { mut_end = .Some(c + 3) }
+                if bang is .Some(b) {
+                    if mut_end is .None || b + 4 < (mut_end ?? 0) { mut_end = .Some(b + 4) }
+                }
+                if mut_end is .Some(e) { next = e }
+            }
+            line += html_count_newlines(text, pos, next)
+            pos = next
+            continue
+        }
+        if html_starts_at(text, pos, "<!") || html_starts_at(text, pos, "<?") {
+            let gt = html_find_byte(text, '>', pos + 2)
+            let next = if gt is .Some(g) { g + 1 } else { n }
+            line += html_count_newlines(text, pos, next)
+            pos = next
+            continue
+        }
+        let b1 = if pos + 1 < n { text.byte(pos + 1) } else { 0 }
+        if ascii_alpha(b1) {
+            let tag_line = line
+            let i = pos + 1
+            let name_start = i
+            i += 1
+            while i < n {
+                let b = text.byte(i)
+                if html_ws(b) || b == '/' || b == '>' { break }
+                i += 1
+            }
+            let tag = lower_ascii(text[name_start..i])
+            let attrs: Vec<HtmlAttr> = []
+            let self_closing = false
+            let incomplete = false
+            let done = false
+            while !done {
+                while i < n && html_ws(text.byte(i)) { i += 1 }
+                if i >= n { incomplete = true; break }
+                let c = text.byte(i)
+                if c == '>' { i += 1; done = true; break }
+                if c == '/' {
+                    if i + 1 < n && text.byte(i + 1) == '>' {
+                        self_closing = true
+                        i += 2
+                        done = true
+                        break
+                    }
+                    i += 1
+                    continue
+                }
+                let an_start = i
+                i += 1
+                while i < n {
+                    let d = text.byte(i)
+                    if html_ws(d) || d == '/' || d == '=' || d == '>' { break }
+                    i += 1
+                }
+                let aname = lower_ascii(text[an_start..i])
+                while i < n && html_ws(text.byte(i)) { i += 1 }
+                let avalue: Option<str> = .None
+                if i < n && text.byte(i) == '=' {
+                    i += 1
+                    while i < n && html_ws(text.byte(i)) { i += 1 }
+                    if i >= n { incomplete = true; break }
+                    let q = text.byte(i)
+                    if q == '"' || q == '\'' {
+                        let qstart = i + 1
+                        let qend = html_find_byte(text, q, qstart)
+                        if qend is .Some(e) {
+                            avalue = .Some(html_unescape(text[qstart..e].clone()))
+                            i = e + 1
+                        } else {
+                            incomplete = true
+                            break
+                        }
+                    } else {
+                        let vstart = i
+                        while i < n {
+                            let d = text.byte(i)
+                            if html_ws(d) || d == '>' { break }
+                            i += 1
+                        }
+                        avalue = .Some(html_unescape(text[vstart..i].clone()))
+                    }
+                }
+                attrs.push(HtmlAttr { name: move aname, value: move avalue })
+            }
+            if incomplete {
+                line += html_count_newlines(text, pos, n)
+                pos = n
+                break
+            }
+            if !done {
+                line += html_count_newlines(text, pos, n)
+                pos = n
+                break
+            }
+            let idv = html_attr_lookup(attrs, "id")
+            if idv is .Some(v) {
+                if v != "" { let _ = ids.insert(v.clone()) }
+            }
+            let namev = html_attr_lookup(attrs, "name")
+            if namev is .Some(v) {
+                if v != "" { let _ = ids.insert(v.clone()) }
+            }
+            let attr_name = if tag == "a" || tag == "link" { "href" }
+                else if tag == "script" || tag == "img" || tag == "source" || tag == "video" || tag == "audio" { "src" }
+                else { "" }
+            if attr_name != "" {
+                let rawv = html_attr_lookup(attrs, attr_name)
+                if rawv is .Some(v) {
+                    if v != "" {
+                        links.push(RawLink { tag: tag.clone(), raw: html_sanitize_raw(v), line: tag_line })
+                    }
+                }
+            }
+            line += html_count_newlines(text, pos, i)
+            pos = i
+            let raw_elem = tag == "script" || tag == "style" || tag == "xmp" || tag == "iframe"
+                || tag == "noembed" || tag == "noframes" || tag == "textarea" || tag == "title"
+            if tag == "plaintext" && !self_closing {
+                line += html_count_newlines(text, pos, n)
+                pos = n
+            } else if raw_elem && !self_closing {
+                let close_pos: Option<u64> = .None
+                let search = pos
+                while search < n {
+                    let lt2 = html_find_byte(text, '<', search) ?? n
+                    if lt2 >= n { break }
+                    if lt2 + 2 < n && text.byte(lt2 + 1) == '/' && html_ends_at_ci(text, lt2 + 2, tag) {
+                        let after = lt2 + 2 + tag.len()
+                        if after < n {
+                            let b = text.byte(after)
+                            if html_ws(b) || b == '/' || b == '>' {
+                                close_pos = .Some(lt2)
+                                break
+                            }
+                        }
+                    }
+                    search = lt2 + 1
+                }
+                if close_pos is .Some(cp) {
+                    let gt = html_find_byte(text, '>', cp + 2)
+                    let next = if gt is .Some(g) { g + 1 } else { n }
+                    line += html_count_newlines(text, pos, next)
+                    pos = next
+                } else {
+                    line += html_count_newlines(text, pos, n)
+                    pos = n
+                }
+            }
+            continue
+        }
+        if b1 == '/' {
+            let gt = html_find_byte(text, '>', pos + 2)
+            let next = if gt is .Some(g) { g + 1 } else { n }
+            line += html_count_newlines(text, pos, next)
+            pos = next
+            continue
+        }
+        pos += 1
+    }
+    HtmlScan { links: move links, ids: move ids }
+}
+
+priv struct UrlParts {
+    priv scheme: str,
+    priv netloc: str,
+    priv path: str,
+    priv fragment: str,
+}
+
+priv fn url_split(value: str) -> UrlParts {
+    let start: u64 = 0
+    let end = value.len()
+    while start < end && value.byte(start) <= 32 { start += 1 }
+    while end > start && value.byte(end - 1) <= 32 { end -= 1 }
+    let cleaned = ""
+    let k = start
+    while k < end {
+        let d = std.text.decode_char(value, k)
+        if d.c != 9 && d.c != 10 && d.c != 13 { std.text.push_char(mut cleaned, d.c) }
+        k += d.len
+    }
+    let s = cleaned
+    let scheme = ""
+    let rest = s.clone()
+    if s.len() > 0 && ascii_alpha(s.byte(0)) {
+        let i: u64 = 1
+        while i < s.len() {
+            let b = s.byte(i)
+            if ascii_alnum(b) || b == '+' || b == '-' || b == '.' { i += 1 } else { break }
+        }
+        if i < s.len() && s.byte(i) == ':' {
+            scheme = lower_ascii(s[0..i])
+            rest = s[i + 1..s.len()].clone()
+        }
+    }
+    let netloc = ""
+    let rest2 = rest.clone()
+    if rest.len() >= 2 && rest.byte(0) == '/' && rest.byte(1) == '/' {
+        let j: u64 = 2
+        while j < rest.len() {
+            let b = rest.byte(j)
+            if b == '/' || b == '?' || b == '#' { break }
+            j += 1
+        }
+        netloc = rest[2..j].clone()
+        rest2 = rest[j..rest.len()].clone()
+    }
+    let before = rest2.clone()
+    let fragment = ""
+    let hash = html_find_byte(rest2, '#', 0)
+    if hash is .Some(h) {
+        fragment = rest2[h + 1..rest2.len()].clone()
+        before = rest2[0..h].clone()
+    }
+    let path = before.clone()
+    let q = html_find_byte(before, '?', 0)
+    if q is .Some(qi) {
+        path = before[0..qi].clone()
+    }
+    UrlParts { scheme: move scheme, netloc: move netloc, path: move path, fragment: move fragment }
+}
+
+priv fn url_unquote(s: str) -> str {
+    if !s.contains("%") { return s.clone() }
+    let out = ""
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        if s.byte(i) == '%' && i + 2 < n {
+            let h1 = hex_val(s.byte(i + 1))
+            let h2 = hex_val(s.byte(i + 2))
+            if h1 >= 0 && h2 >= 0 {
+                let bytes: Vec<u8> = []
+                while i + 2 < n && s.byte(i) == '%' {
+                    let a = hex_val(s.byte(i + 1))
+                    let b = hex_val(s.byte(i + 2))
+                    if a < 0 || b < 0 { break }
+                    bytes.push(((a * 16 + b).to_u64()).to_u8())
+                    i += 3
+                }
+                out.push(std.text.from_utf8_lossy(bytes))
+                continue
+            }
+        }
+        let d = std.text.decode_char(s, i)
+        std.text.push_char(mut out, d.c)
+        i += d.len
+    }
+    out
+}
+
+priv fn audit_stat_raw(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(st)
+}
+
+priv fn audit_resolve_missing(path: str) -> Option<str> needs { std.sys.Fs } {
+    let current = path.clone()
+    let suffix = ""
+    while audit_stat_raw(current).is_none() {
+        let name = std.path.file_name(current) ?? ""
+        if name == "" { return .Some(std.path.normalize(path)) }
+        suffix = "/$name$suffix"
+        let parent = std.path.parent(current) ?? ""
+        if parent == current || parent == "" { return .Some(std.path.normalize(path)) }
+        current = parent
+    }
+    let base = std.sys.Fs.resolve(current) catch { std.sys.IoError { .. } => return .Some(std.path.normalize(path)) }
+    .Some(std.path.normalize("$base$suffix"))
+}
+
+priv fn audit_resolve(path: str) -> Option<str> needs { std.sys.Fs } {
+    let resolved = try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => return audit_resolve_missing(path) }
+    .Some(resolved)
+}
+
+priv fn audit_stat_follow(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let resolved = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return .None }
+    let st = std.sys.Fs.stat(resolved) catch { std.sys.IoError { .. } => return .None }
+    .Some(st)
+}
+
+priv fn audit_is_dir(path: str) -> bool needs { std.sys.Fs } {
+    if audit_stat_follow(path) is .Some(st) { return st.kind == .Dir }
+    false
+}
+
+priv fn audit_exists(path: str) -> bool needs { std.sys.Fs } {
+    audit_stat_follow(path).is_some()
+}
+
+priv fn audit_is_file(path: str) -> bool needs { std.sys.Fs } {
+    if audit_stat_follow(path) is .Some(st) { return st.kind == .File }
+    false
+}
+
+priv fn audit_has_html_suffix(path: str) -> bool {
+    let name = std.path.file_name(path) ?? path
+    let lowered = lower_ascii(name)
+    lowered.ends_with(".html") && lowered.len() > 5
+}
+
+priv fn audit_path_parts(path: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    for p in path.split("/") {
+        if p != "" { parts.push(p.clone()) }
+    }
+    parts
+}
+
+priv fn audit_path_less(a: str, b: str) -> bool {
+    let pa = audit_path_parts(a)
+    let pb = audit_path_parts(b)
+    let n = std.num.min(pa.len(), pb.len())
+    for i in 0..n {
+        let x = pa[i]
+        let y = pb[i]
+        if x != y { return std.text.cmp(x, y) == .Less }
+    }
+    pa.len() < pb.len()
+}
+
+priv fn audit_normalize_newlines(s: str) -> str {
+    if !s.contains("\r") { return s.clone() }
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if d.c == 13 {
+            std.text.push_scalar(mut out, 10)
+            i += d.len
+            if i < s.len() && s.byte(i) == 10 { i += 1 }
+        } else {
+            std.text.push_char(mut out, d.c)
+            i += d.len
+        }
+    }
+    out
+}
+
+priv fn audit_read_lossy(path: str) -> Option<str> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(audit_normalize_newlines(std.text.from_utf8_lossy(bytes)))
+}
+
+priv fn audit_canonical(path: str) -> Option<str> needs { std.sys.Fs } {
+    let current = path.clone()
+    let suffix = ""
+    while !audit_is_dir(current) {
+        let name = std.path.file_name(current) ?? ""
+        if name == "" { return .None }
+        suffix = "/$name$suffix"
+        let parent = std.path.parent(current) ?? ""
+        if parent == "/" || parent == "." || parent == "" { return .None }
+        current = parent
+    }
+    let resolved = std.sys.Fs.resolve(current) catch { std.sys.IoError { .. } => return .None }
+    .Some("$resolved$suffix")
+}
+
+priv fn audit_is_under(path: str, root: str) -> bool {
+    path == root || path.starts_with("$root/")
+}

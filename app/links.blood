@@ -1,0 +1,403 @@
+namespace rk
+
+priv struct LinkFailure {
+    priv source: str,
+    priv target: str,
+    priv reason: str,
+    priv line: u64,
+    priv excerpt: str,
+}
+
+priv struct LinkAudit {
+    priv scan_root: str,
+    priv pages: u64,
+    priv checked: u64,
+    priv failures: Vec<LinkFailure>,
+}
+
+priv struct LinkPageGroup {
+    priv page: str,
+    priv count: u64,
+    priv first_raw: str,
+    priv first_reason: str,
+    priv first_line: u64,
+}
+
+priv fn links_strip_nul(s: str) -> str {
+    if !s.contains("\u{0}") { return s.clone() }
+    let out = ""
+    for c: u32 in s.chars() {
+        if c != 0 { std.text.push_scalar(mut out, c) }
+    }
+    out
+}
+
+priv fn links_walk(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let pending: Vec<str> = [""]
+    let result: Vec<str> = []
+    while !pending.is_empty() {
+        let prefix = pending.pop() ?? ""
+        for f in std.sys.Fs.list("$root/$prefix")? {
+            let name = "$prefix${f.name}"
+            match f.kind {
+                .Dir => {
+                    if name.ends_with(".html") { result.push(name.clone()) }
+                    pending.push("$name/")
+                },
+                .File => { if name.ends_with(".html") { result.push(move name) } },
+                .Symlink => { if name.ends_with(".html") { result.push(move name) } },
+                _ => {},
+            }
+        }
+    }
+    result.sort_by(|a: str, b: str| -> std.Ordering {
+        if audit_path_less(a, b) { return std.Ordering.Less }
+        if audit_path_less(b, a) { return std.Ordering.Greater }
+        std.Ordering.Equal
+    })
+    result
+}
+
+priv fn links_dest_has_id(path: str, frag: str, mut cache: Map<str, Vec<str>>) -> Option<bool> needs { std.sys.Fs } {
+    if cache.get_view(path) is .Some(ids) { return .Some(ids.contains(frag)) }
+    let .Some(text) = audit_read_lossy(path) else { return .None }
+    let scan = html_scan(text)
+    let ids_vec: Vec<str> = []
+    for id in scan.ids.items_view() { ids_vec.push(id.clone()) }
+    let has = scan.ids.contains(frag)
+    cache.insert(path.clone(), move ids_vec)
+    .Some(has)
+}
+
+priv fn links_audit(scan_root: str) -> LinkAudit needs { std.sys.Fs } fails { std.sys.IoError } {
+    let rel_pages = links_walk(scan_root)?
+    let pages = rel_pages.len()
+    let checked: u64 = 0
+    let failures: Vec<LinkFailure> = []
+    let cache: Map<str, Vec<str>> = Map.new()
+    for rel in rel_pages {
+        let full = "$scan_root/$rel"
+        let .Some(text) = audit_read_lossy(full) else { continue }
+        let lines = html_split_lines(text)
+        let scan = html_scan(text)
+        let ids = scan.ids
+        let links = scan.links
+        let ids_vec: Vec<str> = []
+        for id in ids.items_view() { ids_vec.push(id.clone()) }
+        cache.insert(full.clone(), move ids_vec)
+        for link in links {
+            let value = html_strip_ws(link.raw)
+            if value == "" { continue }
+            if value.starts_with("mailto:") || value.starts_with("tel:") || value.starts_with("javascript:") { continue }
+            let parsed = url_split(value)
+            if parsed.scheme != "" || parsed.netloc != "" { continue }
+            let excerpt = html_excerpt(lines, link.line)
+            if parsed.path == "" {
+                if parsed.fragment != "" {
+                    let frag = url_unquote(parsed.fragment)
+                    if !ids.contains(frag) {
+                        failures.push(LinkFailure { source: rel.clone(), target: links_strip_nul(link.raw), reason: "missing anchor", line: link.line, excerpt: links_strip_nul(excerpt) })
+                    }
+                    checked += 1
+                }
+                continue
+            }
+            let local_path = url_unquote(parsed.path)
+            let candidate = if local_path.starts_with("/") {
+                let stripped = local_path.clone()
+                while stripped.starts_with("/") { stripped = stripped[1..stripped.len()].clone() }
+                std.path.join(scan_root, stripped)
+            } else {
+                let parent = std.path.parent(full) ?? scan_root
+                std.path.join(parent, local_path)
+            }
+            let resolved = audit_resolve(candidate)
+            let .Some(candidate_path) = resolved else {
+                failures.push(LinkFailure { source: rel.clone(), target: links_strip_nul(link.raw), reason: "missing file", line: link.line, excerpt: links_strip_nul(excerpt) })
+                checked += 1
+                continue
+            }
+            let target_path = candidate_path
+            if audit_is_dir(target_path) {
+                let idx = std.path.join(target_path, "index.html")
+                if audit_resolve(idx) is .Some(r) { target_path = r }
+            }
+            if !audit_is_under(target_path, scan_root) {
+                failures.push(LinkFailure { source: rel.clone(), target: links_strip_nul(link.raw), reason: "outside rendered root", line: link.line, excerpt: links_strip_nul(excerpt) })
+            } else if !audit_exists(target_path) {
+                failures.push(LinkFailure { source: rel.clone(), target: links_strip_nul(link.raw), reason: "missing file", line: link.line, excerpt: links_strip_nul(excerpt) })
+            } else if parsed.fragment != "" && audit_has_html_suffix(target_path) {
+                let frag = url_unquote(parsed.fragment)
+                match links_dest_has_id(target_path, frag, mut cache) {
+                    .None => failures.push(LinkFailure { source: rel.clone(), target: links_strip_nul(link.raw), reason: "unreadable target", line: link.line, excerpt: links_strip_nul(excerpt) }),
+                    .Some(has) => {
+                        if !has {
+                            failures.push(LinkFailure { source: rel.clone(), target: links_strip_nul(link.raw), reason: "missing anchor", line: link.line, excerpt: links_strip_nul(excerpt) })
+                        }
+                    },
+                }
+            }
+            checked += 1
+        }
+    }
+    LinkAudit { scan_root: scan_root.clone(), pages: pages, checked: checked, failures: move failures }
+}
+
+priv fn links_json_escape(s: str) -> str {
+    let out = ""
+    for c: u32 in s.chars() {
+        if c == 34 { out.push("\\\"") }
+        else if c == 92 { out.push("\\\\") }
+        else if c == 8 { out.push("\\b") }
+        else if c == 12 { out.push("\\f") }
+        else if c == 10 { out.push("\\n") }
+        else if c == 13 { out.push("\\r") }
+        else if c == 9 { out.push("\\t") }
+        else if c < 32 || c == 127 {
+            let hex = "0123456789abcdef"
+            out.push("\\u00")
+            out.push_byte(hex.byte(((c >> 4) & 15).to_u64()) & 127)
+            out.push_byte(hex.byte((c & 15).to_u64()) & 127)
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out
+}
+
+priv fn links_json_string(s: str) -> str {
+    "\"${links_json_escape(s)}\""
+}
+
+priv fn links_json(audit: LinkAudit) -> str {
+    let out = "{\n"
+    out.push("  \"scan_root\": ${links_json_string(audit.scan_root)},\n")
+    out.push("  \"pages\": ${audit.pages},\n")
+    out.push("  \"checked\": ${audit.checked},\n")
+    out.push("  \"failures\": ${audit.failures.len()},\n")
+    out.push("  \"failures_detail\": [\n")
+    for i in 0..audit.failures.len() {
+        if i > 0 { out.push(",\n") }
+        let f = audit.failures[i]
+        out.push("    {\"source\": ${links_json_string(f.source)}, \"target\": ${links_json_string(f.target)}, \"type\": ${links_json_string(f.reason)}, \"line\": ${f.line}, \"excerpt\": ${links_json_string(f.excerpt)}}")
+    }
+    out.push("\n  ]\n}\n")
+    out
+}
+
+priv fn links_json_report(audit: LinkAudit) -> str {
+    let out = "# Rendered Link Audit (JSON mode)\n\n"
+    out.push("- Scan root: `${audit.scan_root}`\n")
+    out.push("- Pages: ${audit.pages}\n")
+    out.push("- Local links/assets checked: ${audit.checked}\n")
+    out.push("- Failures: ${audit.failures.len()}\n")
+    out
+}
+
+priv fn links_report(audit: LinkAudit, fix_hint: bool, content_rel: str) -> str {
+    let out = "# Rendered Link Audit\n\n"
+    out.push("- Scan root: `${audit.scan_root}`\n")
+    out.push("- Pages: ${audit.pages}\n")
+    out.push("- Local links/assets checked: ${audit.checked}\n")
+    out.push("- Failures: ${audit.failures.len()}\n")
+    if audit.failures.is_empty() {
+        out.push("\nAll local rendered links and asset references resolve.\n")
+        return out
+    }
+    out.push("\n## Failures\n\n")
+    for f in audit.failures {
+        out.push("- **${f.reason}** (line ${f.line}): `${f.source}` → `${f.target}`\n")
+        if f.excerpt != "" {
+            out.push("  - excerpt: `${html_take_chars(f.excerpt, 80)}`\n")
+        }
+        if fix_hint {
+            if f.reason == "missing anchor" {
+                out.push("  - hint: anchor not found — check the destination page's id (case-sensitive) and the link's ``#fragment``\n")
+            } else if f.reason == "missing file" {
+                out.push("  - hint: file not found under `${audit.scan_root}` — verify source exists in `${content_rel}` and that `.md` was rewritten to `.html`\n")
+            } else if f.reason == "outside rendered root" {
+                out.push("  - hint: link escapes rendered root — use relative links within `${audit.scan_root}`\n")
+            }
+        }
+    }
+    out
+}
+
+priv fn links_fail_pages(audit: LinkAudit) -> u64 {
+    let seen: Set<str> = Set.new()
+    for f in audit.failures { let _ = seen.insert(f.source.clone()) }
+    seen.len()
+}
+
+priv fn links_summary(audit: LinkAudit) -> str {
+    let failures = audit.failures.len()
+    let ok = if audit.checked >= failures { audit.checked - failures } else { 0 }
+    if failures == 0 {
+        return "✓ $ok/${audit.checked} links OK — 0 broken — output clean\n"
+    }
+    let pages = links_fail_pages(audit)
+    "✗ $ok/${audit.checked} links OK — $failures broken in $pages pages — run with --verbose for excerpts, --json for machine\n"
+}
+
+priv fn links_verbose_lines(audit: LinkAudit, fix_hint: bool, scan_root: str) -> str {
+    let out = ""
+    for f in audit.failures {
+        let line = "  ${f.source}:${f.line} [${f.reason}] ${f.target}"
+        if f.excerpt != "" {
+            line.push(" — excerpt: ${html_take_chars(f.excerpt, 80)}")
+        }
+        if fix_hint {
+            if f.reason == "missing anchor" {
+                line.push(" — hint: anchor not found (check id in ${f.source})")
+            } else if f.reason == "missing file" {
+                line.push(" — hint: file not found under $scan_root")
+            }
+        }
+        out.push("$line\n")
+    }
+    out
+}
+
+priv fn links_grouped_lines(audit: LinkAudit, fix_hint: bool) -> str {
+    let groups: Vec<LinkPageGroup> = []
+    for f in audit.failures {
+        let found = for i in 0..groups.len() {
+            if groups[i].page == f.source {
+                groups[i].count += 1
+                break true
+            }
+        } else { false }
+        if !found {
+            groups.push(LinkPageGroup { page: f.source.clone(), count: 1, first_raw: f.target.clone(), first_reason: f.reason.clone(), first_line: f.line })
+        }
+    }
+    groups.sort_by(|a: LinkPageGroup, b: LinkPageGroup| -> std.Ordering {
+        std.text.cmp(a.page, b.page)
+    })
+    let out = ""
+    for g in groups {
+        let line = "${g.page}: ${g.count} broken — e.g. ${g.first_raw} (${g.first_reason} line ${g.first_line})"
+        if fix_hint {
+            if g.first_reason == "missing anchor" { line.push(" — hint: anchor not found") }
+            else if g.first_reason == "missing file" { line.push(" — hint: file not found") }
+        }
+        out.push("$line\n")
+    }
+    if !fix_hint {
+        out.push("  run with --fix-hint for per-failure hints, --json for machine\n")
+    }
+    out
+}
+
+priv fn links_write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent = std.path.parent(path) ?? ""
+    if parent != "" { std.sys.Fs.make_dir_all(parent)? }
+    std.sys.Fs.write_atomic(path, text)?
+}
+
+priv fn links_clock_compact() -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let dt = std.time.local(std.time.Timestamp { ns: std.time.wall_ns() })?
+    std.time.format_civil(dt, "%Y%m%d_%H%M%S")
+}
+
+priv fn links_clock_log() -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let dt = std.time.local(std.time.Timestamp { ns: std.time.wall_ns() })?
+    std.time.format_civil(dt, "%Y-%m-%d %H:%M:%S")
+}
+
+priv fn links_command(s: Site, args: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let scan_arg = ""
+    let report_arg = ""
+    let json_mode = false
+    let fix_hint = false
+    let dry = false
+    let verbose = false
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--root" {
+            if i + 1 >= args.len() { fail error("--root requires an argument") }
+            scan_arg = args[i + 1].clone()
+            i += 1
+        } else if a == "--report" {
+            if i + 1 >= args.len() { fail error("--report requires an argument") }
+            report_arg = args[i + 1].clone()
+            i += 1
+        } else if a == "--json" {
+            json_mode = true
+        } else if a == "--fix-hint" {
+            fix_hint = true
+        } else if a == "--dry-run" {
+            dry = true
+        } else if a == "--verbose" {
+            verbose = true
+        } else if a == "--help" || a == "-h" || a == "--version" || a == "-v" {
+            // handled by the dispatcher before command execution
+        } else {
+            fail error("Unknown option: $a")
+        }
+        i += 1
+    }
+    let output_dir = "${s.root}/${s.dirs.output}"
+    let raw_root = if scan_arg == "" {
+        output_dir.clone()
+    } else if scan_arg.starts_with("/") {
+        scan_arg.clone()
+    } else {
+        "${s.root}/$scan_arg"
+    }
+    let canonical = audit_canonical(raw_root)
+    let .Some(scan_root) = canonical else {
+        fail error("--root must resolve under OUTPUT_DIR: ")
+    }
+    if !audit_is_under(scan_root, output_dir) {
+        fail error("--root must resolve under OUTPUT_DIR: $scan_root")
+    }
+    if !audit_is_dir(scan_root) {
+        fail error("Rendered scan directory does not exist: $scan_root")
+    }
+    let report_file = if report_arg == "" {
+        let stamp = links_clock_compact()?
+        "${s.root}/bones/reports/link-report-$stamp.md"
+    } else if report_arg.starts_with("/") {
+        report_arg.clone()
+    } else {
+        "${s.root}/$report_arg"
+    }
+    let audit = links_audit(scan_root)?
+    if !dry {
+        let report_text = if json_mode {
+            links_json_report(audit)
+        } else {
+            links_report(audit, fix_hint, s.dirs.content)
+        }
+        links_write(report_file, report_text)?
+    }
+    let out = ""
+    let show_logs = verbose || dry
+    let log_ts = links_clock_log()?
+    if json_mode {
+        out.push(links_json(audit))
+        if dry {
+            if show_logs { out.push("[$log_ts] [DRY-RUN] Would write link audit report to $report_file\n") }
+        } else if show_logs {
+            out.push("[$log_ts] [INFO] Link audit report written to $report_file\n")
+        }
+    } else {
+        if dry {
+            if show_logs { out.push("[$log_ts] [DRY-RUN] Would write link audit report to $report_file\n") }
+        } else if show_logs {
+            out.push("[$log_ts] [INFO] Link audit report written to $report_file\n")
+        }
+        out.push(links_summary(audit))
+        if !audit.failures.is_empty() {
+            if verbose {
+                out.push(links_verbose_lines(audit, fix_hint, scan_root))
+            } else {
+                out.push(links_grouped_lines(audit, fix_hint))
+            }
+        }
+    }
+    let code: u8 = if audit.failures.is_empty() { 0 } else { 1 }
+    Outcome { text: move out, code: code }
+}
