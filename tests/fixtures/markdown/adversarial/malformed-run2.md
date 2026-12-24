@@ -1,0 +1,1 @@
+a %%%%CANARY_MALFORMED_RUN2%% b

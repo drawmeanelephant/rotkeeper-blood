@@ -1,0 +1,1 @@
+[a %%CANARY_UNCLOSED_LINK b](x.md)

@@ -3,6 +3,7 @@ from html.parser import HTMLParser
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -260,10 +261,81 @@ template: rotkeeper-doc.html
         print(f"{label} fixture: {len(expected)}/{len(expected)} pages match the reference")
 
 
+def markdown_fixture(root, compare_oliver):
+    fixtures = PROJECT / "tests/fixtures/markdown"
+    golden = sorted((fixtures / "golden").glob("*.md"))
+    adversarial = sorted((fixtures / "adversarial").glob("*.md"))
+    assert golden and adversarial
+
+    def canaries(path):
+        return sorted(set(re.findall(r"CANARY_[A-Z0-9_]+", path.read_text())))
+
+    site = root / "markdown-golden"
+    (site / "bones/config").mkdir(parents=True)
+    (site / "bones/templates").mkdir()
+    (site / "bones/templates/body.html").write_text("$body$")
+    (site / "bones/config/rotkeeper.yaml").write_text(
+        "default_template: body.html\nmarkdown_extensions: [comments, highlights, callouts]\n")
+    content = site / "home/content/fixtures"
+    content.mkdir(parents=True)
+    for path in golden:
+        shutil.copy(path, content / path.name)
+    result = invoke(site, "render")
+    for path in golden:
+        expected = path.with_suffix(".html").read_bytes()
+        actual = (site / "output/fixtures" / path.with_suffix(".html").name).read_bytes()
+        assert actual == expected, path.name
+        if compare_oliver:
+            oliver = subprocess.check_output(
+                ["oliver", "render", "--from", "markdown", "--comments", "--highlights", "--callouts"],
+                input=path.read_bytes(), cwd=site)
+            assert oliver == expected, path.name
+        for token in canaries(path):
+            assert token.encode() not in actual, (path.name, token)
+            assert token not in result.stdout and token not in result.stderr, (path.name, token)
+
+    adv_site = root / "markdown-adversarial"
+    (adv_site / "bones/config").mkdir(parents=True)
+    (adv_site / "bones/templates").mkdir()
+    (adv_site / "bones/templates/body.html").write_text("$body$")
+    (adv_site / "bones/config/rotkeeper.yaml").write_text(
+        "default_template: body.html\nmarkdown_extensions: [comments, highlights, callouts]\n")
+    adv_content = adv_site / "home/content/adversarial"
+    adv_content.mkdir(parents=True)
+    for path in adversarial:
+        shutil.copy(path, adv_content / path.name)
+    failed = 0
+    swallowed = 0
+    for path in adversarial:
+        rel = f"adversarial/{path.name}"
+        result = subprocess.run([BINARY, "render", "--page", rel], cwd=adv_site,
+                                env={"PATH": "/nonexistent"}, text=True, capture_output=True)
+        assert result.returncode in (0, 1), (path.name, result.returncode, result.stderr)
+        output = adv_site / "output/adversarial" / path.with_suffix(".html").name
+        if result.returncode == 1:
+            failed += 1
+            assert result.stderr.strip(), path.name
+            assert not output.exists(), path.name
+        else:
+            swallowed += 1
+            assert output.exists(), path.name
+            data = output.read_bytes()
+            for token in canaries(path):
+                assert token.encode() not in data, (path.name, token)
+        for token in canaries(path):
+            assert token not in result.stdout and token not in result.stderr, (path.name, token)
+    assert failed > 0
+    label = "Oliver" if compare_oliver else "committed Oliver outputs"
+    print(f"markdown fixtures: {len(golden)}/{len(golden)} golden match {label}, "
+          f"{len(adversarial)}/{len(adversarial)} adversarial without canary leakage "
+          f"({failed} failed closed, {swallowed} swallowed by container)")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="rotkeeper-blood-") as temp:
         layouts(Path(temp))
         print("Three layout fixtures passed")
+        markdown_fixture(Path(temp), os.getenv("DIFFERENTIAL") == "1")
         if os.getenv("DIFFERENTIAL") == "1":
             differential(Path(temp))
             navigation_fixture(Path(temp))
