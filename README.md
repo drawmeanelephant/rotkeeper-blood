@@ -47,7 +47,7 @@ Blood already ships related apps for search, filtering, sorting, checksums and c
 
 ### What if an Oliver feature never comes over?
 
-A Markdown or Textile site can switch once its own workflows pass. **Cooklang support is undecided and may never ship.** We’ll evaluate [recipes](https://github.com/drawmeanelephant/rotkeeper-blood/issues/14) and Oliver-specific extensions individually. [Textile](https://github.com/drawmeanelephant/rotkeeper-blood/issues/13) is supported natively; [XHTML](https://github.com/drawmeanelephant/rotkeeper-blood/issues/15) is separate follow-up work. The 137-page reference build measures coverage. It does not define release readiness.
+A Markdown or Textile site can switch once its own workflows pass. **Cooklang is out of scope** ([decision](COMPATIBILITY.md#cooklang-decision-issue-14)); recipe sites stay on the original pipeline. Oliver-specific extensions are evaluated individually. [Textile](https://github.com/drawmeanelephant/rotkeeper-blood/issues/13) is supported natively; [XHTML](https://github.com/drawmeanelephant/rotkeeper-blood/issues/15) is separate follow-up work. The 137-page reference build measures coverage. It does not define release readiness.
 
 For now, keep using the original pipeline for sites that require unsupported formats. An unfiltered native build rejects those inputs before publishing. Use `--page` for an explicit preview. See [how we decide what to support](ROADMAP.md#renderer-scope).
 

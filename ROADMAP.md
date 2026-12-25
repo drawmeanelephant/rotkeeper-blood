@@ -20,7 +20,7 @@ Oliver is a comparison tool during development. A new Oliver feature does not au
 2. Check for a maintained Blood library. Decide whether the publishing benefit warrants ongoing implementation and testing. Record the decision as supported, deferred or out of scope in [COMPATIBILITY.md](COMPATIBILITY.md).
 3. For supported behavior, add fixtures and compare against the reference. For excluded behavior, test an actionable diagnostic before publication and document a safe way to keep publishing. Never silently skip a source or expose private comments.
 
-[Textile](https://github.com/drawmeanelephant/rotkeeper-blood/issues/13) is supported natively. [Cooklang](https://github.com/drawmeanelephant/rotkeeper-blood/issues/14) is the next format decision; the two recipes may remain on the original pipeline indefinitely. Evaluate Oliver-specific extensions such as math and embeds separately. Keep testing the existing Markdown and Textile corpus even if the mixed-format site never builds in full.
+[Textile](https://github.com/drawmeanelephant/rotkeeper-blood/issues/13) is supported natively. [Cooklang](https://github.com/drawmeanelephant/rotkeeper-blood/issues/14) is excluded (out of scope); the two recipes stay on the original pipeline. Evaluate Oliver-specific extensions such as math and embeds separately. Keep testing the existing Markdown and Textile corpus even if the mixed-format site never builds in full.
 
 ## GitHub work queue
 

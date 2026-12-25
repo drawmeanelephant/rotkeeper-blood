@@ -818,7 +818,10 @@ def differential(root):
     xhtml = Path("docs/xhtml-profile.md")
     before = snapshot(native)
     assert "xhtml" in invoke(native, "render", "--page", xhtml, expected=1).stderr
-    invoke(native, "render", expected=1)
+    cook_page = invoke(native, "render", "--page", "recipes/necromancers-stew.cook", expected=1)
+    assert "recipes/necromancers-stew.cook: unsupported input (cooklang is not supported by the native renderer)" in cook_page.stderr
+    full = invoke(native, "render", expected=1)
+    assert "unsupported input (cooklang is not supported by the native renderer)" in full.stderr
     assert before == snapshot(native)
     selected = [p for p in sorted(pages + textile_pages) if p != xhtml]
     invoke(native, "render", *[a for p in selected for a in ("--page", p)])
@@ -1711,6 +1714,102 @@ def status_fixture(root):
     assert "--renderer requires an argument." in invoke(md_only, "render", "--renderer", expected=1).stderr
     assert "Invalid renderer 'bogus'" in invoke(md_only, "render", "--renderer", "bogus", "--dry-run", expected=1).stderr
     print("status and preflight fixture passed")
+
+
+def cooklang_fixture(root):
+    for style in ["crypt", "busy", "sterile"]:
+        site = write_status_site(root / f"cooklang-{style}", style=style)
+        out_rel = "dist" if style == "sterile" else "output"
+        before = snapshot(site)
+        result = invoke(site, "render", expected=1)
+        assert "recipe.cook: unsupported input (cooklang is not supported by the native renderer)" in result.stderr
+        assert snapshot(site) == before
+        dry = invoke(site, "render", "--dry-run", expected=1)
+        assert "recipe.cook: unsupported input (cooklang is not supported by the native renderer)" in dry.stderr
+        assert snapshot(site) == before
+        page = invoke(site, "render", "--page", "recipe.cook", expected=1)
+        assert "recipe.cook: unsupported input (cooklang is not supported by the native renderer)" in page.stderr
+        assert snapshot(site) == before
+        preview = invoke(site, "render", "--page", "index.md")
+        assert "Reanimated 1 tombs" in preview.stdout
+        assert (site / out_rel / "index.html").exists()
+        assert not list((site / out_rel).rglob("recipe.html"))
+
+    site = root / "cooklang-site"
+    for rel in ["bones/config", "bones/templates", "home/content/recipes", "home/assets"]:
+        (site / rel).mkdir(parents=True)
+    (site / "bones/config/rotkeeper.yaml").write_text(
+        "project: Probe\nlayout_style: crypt\ninput_format: markdown\nrender_profile: html\n"
+        "markdown_extensions: [comments]\ndefault_template: test.html\n")
+    (site / "bones/templates/test.html").write_text("<title>$title$</title>$body$ $assets_root$")
+    (site / "home/content/index.md").write_text("---\ntitle: Home\n---\n# Home\n")
+    (site / "home/content/recipes/index.md").write_text(
+        "---\ntitle: Recipes\n---\n# Recipes\n\n- [Stew](stew.html)\n- [Pie](pie.html)\n")
+    (site / "home/content/recipes/stew.cook").write_text(
+        "---\ntitle: Stew\ntemplate: test.html\n---\nAdd @beef stock#2 cups.\n")
+    (site / "home/content/recipes/pie.cook").write_text(
+        "---\ntitle: Pie\ntemplate: test.html\n---\n= Filling\n\nMash @potatoes#6.\n\n> A note.\n")
+    (site / "home/assets/a.txt").write_text("alpha")
+    before = snapshot(site)
+    full = invoke(site, "render", expected=1)
+    assert "recipes/pie.cook: unsupported input (cooklang is not supported by the native renderer)" in full.stderr
+    assert snapshot(site) == before and not (site / "output").exists()
+    dry = invoke(site, "render", "--dry-run", expected=1)
+    assert "recipes/pie.cook: unsupported input (cooklang is not supported by the native renderer)" in dry.stderr
+    assert snapshot(site) == before
+    for args in [("--page", "recipes/stew.cook"), ("--page", "recipes/pie.cook"),
+                 ("--page", "index.md", "--page", "recipes/stew.cook")]:
+        result = invoke(site, "render", *args, expected=1)
+        assert "unsupported input (cooklang is not supported by the native renderer)" in result.stderr
+        assert snapshot(site) == before
+    missing = invoke(site, "render", "--page", "recipes/missing.cook", expected=1)
+    assert "expected an existing Markdown or Textile path" in missing.stderr
+    assert snapshot(site) == before
+    invoke(site, "render", "--page", "index.md")
+    assert (site / "output/index.html").exists()
+    assert (site / "output/assets/a.txt").read_text() == "alpha"
+    assert (site / "output/.rotkeeper-generated").exists()
+    assert not (site / "output/recipes/stew.html").exists() and not (site / "output/recipes/pie.html").exists()
+    assert (site / "bones/manifest.txt").read_text() == "output/index.html\n"
+    preview = snapshot(site)
+    full = invoke(site, "render", expected=1)
+    assert "recipes/pie.cook: unsupported input (cooklang is not supported by the native renderer)" in full.stderr
+    assert snapshot(site) == preview
+    invoke(site, "render", "--page", "recipes/index.md")
+    assert (site / "output/recipes/index.html").exists()
+    assert not (site / "output/recipes/stew.html").exists() and not (site / "output/recipes/pie.html").exists()
+    assert (site / "bones/manifest.txt").read_text() == "output/index.html\noutput/recipes/index.html\n"
+
+    only = root / "cooklang-only"
+    for rel in ["bones/config", "bones/templates", "home/content/recipes", "home/assets"]:
+        (only / rel).mkdir(parents=True)
+    (only / "bones/config/rotkeeper.yaml").write_text(
+        "project: Probe\nlayout_style: crypt\ninput_format: markdown\nrender_profile: html\n"
+        "markdown_extensions: [comments]\ndefault_template: test.html\n")
+    (only / "bones/templates/test.html").write_text("<title>$title$</title>$body$ $assets_root$")
+    (only / "home/content/recipes/stew.cook").write_text("---\ntitle: Stew\n---\nAdd @beef stock#2 cups.\n")
+    before = snapshot(only)
+    result = invoke(only, "render", expected=1)
+    assert "recipes/stew.cook: unsupported input (cooklang is not supported by the native renderer)" in result.stderr
+    assert snapshot(only) == before and not (only / "output").exists()
+
+    (site / "bones/config/rotkeeper.yaml").write_text(
+        "project: Probe\nlayout_style: crypt\ninput_format: cooklang\nrender_profile: html\n"
+        "markdown_extensions: [comments]\ndefault_template: test.html\n")
+    before = snapshot(site)
+    preflight = invoke(site, "preflight", expected=1)
+    assert "input_format 'cooklang' is not supported by the native renderer (only markdown and textile)" in preflight.stdout
+    assert "Native preflight: FAIL." in preflight.stdout
+    render = invoke(site, "render", expected=1)
+    assert "input_format 'cooklang' is not supported by the native renderer (only markdown and textile)" in render.stderr
+    page = invoke(site, "render", "--page", "index.md", expected=1)
+    assert "input_format 'cooklang' is not supported by the native renderer (only markdown and textile)" in page.stderr
+    assert snapshot(site) == before
+    assert "2 md/2 cook" in invoke(site, "status", "--short").stdout
+    report = json.loads(invoke(site, "status", "--json").stdout)
+    assert report["content_pulse"]["total_cook"] == 2
+    assert report["config_summary"]["input_format"] == "cooklang"
+    print("cooklang exclusion fixture passed")
 
 
 def ref_run(site, *args, env=None):
@@ -3639,6 +3738,7 @@ if __name__ == "__main__":
         ownership_fixture(Path(temp))
         template_fixture(Path(temp))
         status_fixture(Path(temp))
+        cooklang_fixture(Path(temp))
         markdown_fixture(Path(temp), os.getenv("DIFFERENTIAL") == "1")
         links_a11y_fixture(Path(temp))
         pack_fixture(Path(temp))
