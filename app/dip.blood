@@ -1,0 +1,2233 @@
+namespace rk
+
+priv struct DipCtx {
+    priv root: str,
+    priv content: str,
+    priv assets: str,
+    priv docs: str,
+    priv help: str,
+    priv meta: str,
+    priv report: str,
+    priv book_report: str,
+    priv config: str,
+    priv tmp: str,
+    priv output: str,
+    priv archive: str,
+    priv script_dir: str,
+    priv obsolete_dir: str,
+    priv matrix_file: str,
+    priv date_str: str,
+    priv version: str,
+    priv dry: bool,
+    priv show_logs: bool,
+    priv json_mode: bool,
+    priv degraded_autopsy: bool,
+    priv degraded_fsbook: bool,
+    priv degraded_help: bool,
+    priv git_history: str,
+    priv out: str,
+    priv code: u8,
+    priv excludes: Set<str>,
+    priv whitelist: Set<str>,
+    priv exempt: Map<str, str>,
+    priv blessed: Vec<str>,
+    priv core_files: Vec<str>,
+    priv core_set: Set<str>,
+    priv expected_docs: Map<str, str>,
+    priv collisions: Vec<(str, str, str)>,
+    priv soul_targets: Map<str, str>,
+    priv existing_docs: Vec<str>,
+    priv unowned: Vec<str>,
+    priv obsolete_moved: Vec<str>,
+    priv authored_guides: Vec<str>,
+    priv git_times: Map<str, i64>,
+    priv git_dates: Map<str, str>,
+    priv stat_ok: u64,
+    priv stat_stub: u64,
+    priv stat_missing: u64,
+    priv stat_stale: u64,
+    priv stat_unowned: u64,
+    priv stat_exempt: u64,
+    priv cov_present: u64,
+    priv cov_missing: u64,
+    priv cov_exempt: u64,
+    priv placeholder_count: u64,
+    priv placeholder_pages: u64,
+    priv stale_known: u64,
+    priv stale_unknown: u64,
+    priv stale_docs: u64,
+    priv stale_sidecars: u64,
+    priv matrix_rows: Vec<str>,
+    priv j_targets: Vec<str>,
+    priv j_docs: Vec<str>,
+    priv j_code_dates: Vec<str>,
+    priv j_doc_dates: Vec<str>,
+    priv j_statuses: Vec<str>,
+    priv j_sections: Vec<str>,
+    priv j_placeholders: Vec<str>,
+    priv j_sidecars: Vec<str>,
+    priv j_coverage: Vec<str>,
+    priv j_stale: Vec<str>,
+    priv j_doc_stale: Vec<str>,
+    priv j_soul_stale: Vec<str>,
+    priv j_soul_dates: Vec<str>,
+    priv j_reasons: Vec<str>,
+    priv guide_rows: Vec<str>,
+    priv guide_paths: Vec<str>,
+    priv guide_states: Vec<str>,
+    priv guide_dates: Vec<str>,
+    priv guide_placeholders: Vec<str>,
+    priv orphans: Vec<str>,
+}
+
+priv struct SectionState {
+    priv key: str,
+    priv state: str,
+    priv placeholders: u64,
+}
+
+priv fn dip_log(mut c: DipCtx, level: str, msg: str) -> () needs { std.sys.Clock } fails { std.sys.IoError } {
+    if c.show_logs {
+        let ts = docs_clock_log()?
+        c.out.push(docs_log_line(ts, level, msg))
+    }
+}
+
+priv fn dip_warn(msg: str) -> () needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let ts = docs_clock_log()?
+    std.sys.Stdio.eprintln("[${ts}] [WARN] $msg")
+}
+
+priv fn dip_error(msg: str) -> () needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("ERROR: $msg")
+}
+
+priv fn dip_trim_trailing_newlines(s: str) -> str {
+    let end = s.len()
+    while end > 0 && (s.byte(end - 1) == '\n' || s.byte(end - 1) == '\r') { end -= 1 }
+    s[0..end].clone()
+}
+
+priv fn dip_join_lines(lines: Vec<str>) -> str {
+    std.text.join(lines, "\n")
+}
+
+priv fn dip_has_non_ws(s: str) -> bool {
+    !docs_is_ws_only(s)
+}
+
+priv fn dip_str_gt(a: str, b: str) -> bool {
+    if std.text.cmp(a, b) is .Greater { return true }
+    false
+}
+
+priv fn dip_is_iso_date(s: str) -> bool {
+    if s.len() != 10 { return false }
+    for i in 0..10 {
+        let b = s.byte(i)
+        if i == 4 || i == 7 {
+            if b != '-' { return false }
+        } else if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+priv fn dip_underscores_to_spaces(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        if s.byte(i) == '_' { out.push(" ") } else { out.push(s[i..i + 1].clone()) }
+    }
+    out
+}
+
+priv fn dip_trim_leading_ws(s: str) -> str {
+    docs_trim_leading_ws(s)
+}
+
+priv fn dip_strip_hash_prefix(line: str) -> str {
+    if line.len() == 0 || line.byte(0) != '#' { return line.clone() }
+    let i: u64 = 1
+    if i < line.len() && docs_is_space_byte(line.byte(i)) { i += 1 }
+    line[i..line.len()].clone()
+}
+
+priv fn dip_after_hashes(line: str) -> Option<str> {
+    if line.len() < 3 || line.byte(0) != '#' || line.byte(1) != '#' { return .None }
+    if !docs_is_space_byte(line.byte(2)) { return .None }
+    let i: u64 = 2
+    while i < line.len() && docs_is_space_byte(line.byte(i)) { i += 1 }
+    .Some(line[i..line.len()].clone())
+}
+
+priv fn dip_word_boundary(rest: str, word: str) -> bool {
+    if !rest.starts_with(word) { return false }
+    if rest.len() == word.len() { return true }
+    docs_is_space_byte(rest.byte(word.len()))
+}
+
+priv fn dip_is_dip_header(line: str) -> bool {
+    if dip_after_hashes(line) is .Some(rest) {
+        if dip_word_boundary(rest, "Environment") { return true }
+        if rest.starts_with("Ritual") {
+            let i: u64 = 6
+            if i < rest.len() && docs_is_space_byte(rest.byte(i)) {
+                while i < rest.len() && docs_is_space_byte(rest.byte(i)) { i += 1 }
+                if rest[i..rest.len()].starts_with("History") { return true }
+            }
+        }
+        if rest.starts_with("Necromancer") { return true }
+        if dip_word_boundary(rest, "Notes") { return true }
+        if dip_word_boundary(rest, "History") { return true }
+        if dip_word_boundary(rest, "Usage") { return true }
+        if rest.starts_with("Reads") {
+            let i: u64 = 5
+            if i < rest.len() && docs_is_space_byte(rest.byte(i)) {
+                while i < rest.len() && docs_is_space_byte(rest.byte(i)) { i += 1 }
+                if rest[i..rest.len()].starts_with("and") {
+                    let j = i + 3
+                    if j < rest.len() && docs_is_space_byte(rest.byte(j)) {
+                        while j < rest.len() && docs_is_space_byte(rest.byte(j)) { j += 1 }
+                        if dip_word_boundary(rest[j..rest.len()].clone(), "writes") { return true }
+                    }
+                }
+            }
+        }
+        if dip_word_boundary(rest, "Overview") { return true }
+    }
+    if line.starts_with("######") && line.len() > 6 && docs_is_space_byte(line.byte(6)) {
+        let i: u64 = 6
+        while i < line.len() && docs_is_space_byte(line.byte(i)) { i += 1 }
+        let rest = line[i..line.len()].clone()
+        if rest.starts_with("CLI") {
+            let j: u64 = 3
+            if j < rest.len() && docs_is_space_byte(rest.byte(j)) {
+                while j < rest.len() && docs_is_space_byte(rest.byte(j)) { j += 1 }
+                if rest[j..rest.len()].starts_with("Usage") { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn dip_is_extracted_marker(line: str) -> bool {
+    if !line.starts_with("<!-- DIP-") { return false }
+    let rest = line[9..line.len()].clone()
+    let pos = rest.find_from("-EXTRACTED:", 0) catch { std.NotFound { .. } => return false }
+    if pos == 0 { return false }
+    for i in 0..pos {
+        let b = rest.byte(i)
+        if !((b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-') { return false }
+    }
+    true
+}
+
+priv fn dip_is_fence_line(line: str) -> bool {
+    let t = docs_trim_leading_ws(line)
+    t.starts_with("```") || t.starts_with("~~~")
+}
+
+priv fn dip_has_heading_prefix(line: str) -> bool {
+    if line.len() == 0 || line.byte(0) != '#' { return false }
+    let i: u64 = 0
+    while i < line.len() && line.byte(i) == '#' { i += 1 }
+    if i == 0 || i >= line.len() { return false }
+    docs_is_space_byte(line.byte(i))
+}
+
+priv fn dip_normalize_body(content: str) -> str {
+    let lines = docs_split_lines(content)
+    let trimmed: Vec<str> = []
+    for line in lines { trimmed.push(docs_trim_trailing_ws(line)) }
+    let start: u64 = 0
+    let end: u64 = 0
+    let found_start = false
+    for i in 0..trimmed.len() {
+        if !docs_is_ws_only(trimmed[i]) {
+            if !found_start { start = i; found_start = true }
+            end = i + 1
+        }
+    }
+    if !found_start { return "" }
+    let out: Vec<str> = []
+    for i in start..end { out.push(trimmed[i].clone()) }
+    dip_join_lines(out)
+}
+
+priv fn dip_extract_marker_body(text: str, marker: str) -> str {
+    let lines = docs_split_lines(text)
+    let needle = "<!-- $marker:"
+    let body: Vec<str> = []
+    let grab = false
+    for line in lines {
+        if line.contains(needle) {
+            if grab { break }
+            grab = true
+            continue
+        }
+        if grab {
+            if dip_is_extracted_marker(line) { break }
+            body.push(line.clone())
+        }
+    }
+    let n = body.len()
+    while n > 0 && docs_is_ws_only(body[n - 1]) { n -= 1 }
+    if n > 0 && dip_is_dip_header(body[n - 1]) { n -= 1 }
+    while n > 0 && docs_is_ws_only(body[n - 1]) { n -= 1 }
+    let out: Vec<str> = []
+    for i in 0..n { out.push(body[i].clone()) }
+    dip_join_lines(out)
+}
+
+priv fn dip_count_marker_lines(text: str, marker: str) -> u64 {
+    let needle = "<!-- $marker:"
+    let count: u64 = 0
+    for line in docs_split_lines(text) {
+        if line.contains(needle) { count += 1 }
+    }
+    count
+}
+
+priv fn dip_real_boundary(lines: Vec<str>, i: u64) -> bool {
+    if !dip_is_dip_header(lines[i]) { return false }
+    let j = i + 1
+    while j < lines.len() && docs_is_ws_only(lines[j]) { j += 1 }
+    j < lines.len() && dip_is_extracted_marker(lines[j])
+}
+
+priv fn dip_stitch_pillar(mut c: DipCtx, doc_path: str, marker: str, new_content: str) -> () needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if !audit_is_file(doc_path) { return }
+    let text = docs_read_text(doc_path)?
+    if !text.contains("<!-- $marker:") { return }
+    let old_body = dip_extract_marker_body(text, marker)
+    let old_norm = dip_normalize_body(old_body)
+    let new_norm = dip_normalize_body(new_content)
+    let marker_count = dip_count_marker_lines(text, marker)
+    if old_norm == new_norm && marker_count == 1 { return }
+    if c.dry {
+        dip_log(mut c, "DRY-RUN", "Would stitch pillar $marker in $doc_path")?
+        return
+    }
+    let lines = docs_split_lines(text)
+    let out = ""
+    let skip = false
+    let emitted = false
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let marker_line = line.contains("<!-- $marker:")
+        let foreign_marker = dip_is_extracted_marker(line) && !marker_line
+        if skip {
+            if marker_line { continue }
+            if dip_real_boundary(lines, i) || foreign_marker { skip = false } else { continue }
+        }
+        if marker_line {
+            if emitted { skip = true; continue }
+            out.push("<!-- $marker: ${c.date_str} -->\n")
+            out.push("\n")
+            let content_lines = docs_split_lines("$new_content\n")
+            for cl in content_lines {
+                out.push(cl)
+                out.push("\n")
+            }
+            emitted = true
+            skip = true
+            continue
+        }
+        out.push(line)
+        out.push("\n")
+    }
+    docs_write_atomic(doc_path, out)?
+}
+
+priv fn dip_ensure_markers(mut c: DipCtx, doc_path: str) -> () needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let text = docs_read_text(doc_path)?
+    let needs: Vec<str> = []
+    if !text.contains("<!-- DIP-ENV-EXTRACTED:") { needs.push("env") }
+    if !text.contains("<!-- DIP-HELP-EXTRACTED:") { needs.push("help") }
+    if !text.contains("<!-- DIP-HISTORY-EXTRACTED:") { needs.push("history") }
+    if !text.contains("<!-- DIP-SOUL-EXTRACTED:") { needs.push("soul") }
+    if needs.is_empty() { return }
+    if c.dry {
+        let csv = std.text.join(needs, ",")
+        dip_log(mut c, "DRY-RUN", "Would append missing DIP markers ($csv) to $doc_path")?
+        return
+    }
+    let append = ""
+    for n in needs {
+        if n == "env" { append.push("\n## Reads and writes\n<!-- DIP-ENV-EXTRACTED: 0000-00-00T00:00:00Z -->\n*Not found: contracts not yet stitched.*\n") }
+        else if n == "help" { append.push("\n## Usage\n<!-- DIP-HELP-EXTRACTED: 0000-00-00T00:00:00Z -->\n*Not found: help not yet stitched.*\n") }
+        else if n == "history" { append.push("\n## History\n<!-- DIP-HISTORY-EXTRACTED: 0000-00-00T00:00:00Z -->\n*Not found: history not yet stitched.*\n") }
+        else if n == "soul" { append.push("\n## Notes\n<!-- DIP-SOUL-EXTRACTED: 0000-00-00T00:00:00Z -->\n*Not found: notes not yet stitched.*\n") }
+    }
+    docs_write_atomic(doc_path, "$text$append")?
+}
+
+priv fn dip_migrate_pillar_names(mut c: DipCtx, doc_path: str) -> () needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if !audit_is_file(doc_path) { return }
+    let text = docs_read_text(doc_path)?
+    let lines = docs_split_lines(text)
+    let out_lines: Vec<str> = []
+    let fence = false
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i]
+        if line.starts_with("```") || line.starts_with("~~~") {
+            fence = !fence
+            out_lines.push(line.clone())
+            i += 1
+            continue
+        }
+        if fence {
+            out_lines.push(line.clone())
+            i += 1
+            continue
+        }
+        let j = i + 1
+        while j < lines.len() && docs_is_ws_only(lines[j]) { j += 1 }
+        if line.starts_with("######") && line.len() > 6 && docs_is_space_byte(line.byte(6)) {
+            let k: u64 = 6
+            while k < line.len() && docs_is_space_byte(line.byte(k)) { k += 1 }
+            let rest = line[k..line.len()].clone()
+            if rest.starts_with("CLI") {
+                let m: u64 = 3
+                if m < rest.len() && docs_is_space_byte(rest.byte(m)) {
+                    while m < rest.len() && docs_is_space_byte(rest.byte(m)) { m += 1 }
+                    if rest[m..rest.len()].starts_with("Usage") && j < lines.len() && lines[j] == "TODO: Stitch extracted help block." {
+                        i = j + 1
+                        continue
+                    }
+                }
+            }
+        }
+        let new_line = line.clone()
+        if j < lines.len() {
+            let next = lines[j]
+            if next.starts_with("<!-- DIP-SOUL-EXTRACTED:") && dip_after_hashes(line) is .Some(rest) && rest.starts_with("Necromancer") {
+                new_line = "## Notes"
+            }
+            if next.starts_with("<!-- DIP-HISTORY-EXTRACTED:") && dip_after_hashes(line) is .Some(rest) {
+                if rest.starts_with("Ritual") {
+                    let k: u64 = 6
+                    if k < rest.len() && docs_is_space_byte(rest.byte(k)) {
+                        while k < rest.len() && docs_is_space_byte(rest.byte(k)) { k += 1 }
+                        if rest[k..rest.len()].starts_with("History") { new_line = "## History" }
+                    }
+                }
+            }
+            if next.starts_with("<!-- DIP-ENV-EXTRACTED:") && dip_after_hashes(line) is .Some(rest) && dip_word_boundary(rest, "Environment") {
+                new_line = "## Reads and writes"
+            }
+            if next.starts_with("<!-- DIP-HELP-EXTRACTED:") && line.starts_with("######") && line.len() > 6 && docs_is_space_byte(line.byte(6)) {
+                let k: u64 = 6
+                while k < line.len() && docs_is_space_byte(line.byte(k)) { k += 1 }
+                let rest = line[k..line.len()].clone()
+                if rest.starts_with("CLI") {
+                    let m: u64 = 3
+                    if m < rest.len() && docs_is_space_byte(rest.byte(m)) {
+                        while m < rest.len() && docs_is_space_byte(rest.byte(m)) { m += 1 }
+                        if rest[m..rest.len()].starts_with("Usage") { new_line = "## Usage" }
+                    }
+                }
+            }
+        }
+        out_lines.push(new_line)
+        i += 1
+    }
+    let migrated = dip_join_lines(out_lines)
+    let original = dip_join_lines(lines)
+    if migrated != original {
+        if c.dry {
+            dip_log(mut c, "DRY-RUN", "Would migrate DIP headings: $doc_path")?
+        } else {
+            docs_write_atomic(doc_path, "$migrated\n")?
+        }
+    }
+}
+
+priv fn dip_count_todo_lines(doc_path: str) -> u64 needs { std.sys.Fs } {
+    if !audit_is_file(doc_path) { return 0 }
+    let raw = docs_read_text(doc_path) catch { std.sys.IoError { .. } => return 0 }
+    let text = docs_strip_frontmatter(raw)
+    let fence = false
+    let comment = false
+    let count: u64 = 0
+    for line in docs_split_lines(text) {
+        if dip_is_fence_line(line) {
+            fence = !fence
+            continue
+        }
+        if fence { continue }
+        if line.contains("<!--") { comment = true }
+        if comment {
+            if line.contains("-->") { comment = false }
+            continue
+        }
+        if line.contains("TODO:") || line.contains("Not found:") { count += 1 }
+    }
+    count
+}
+
+priv fn dip_section_keys(command: bool) -> Vec<str> {
+    if command {
+        ["overview", "usage", "options", "examples", "exit_codes", "reads_and_writes", "side_effects", "notes", "history"]
+    } else {
+        ["overview", "usage", "reads_and_writes", "notes", "history"]
+    }
+}
+
+priv fn dip_section_states(doc_path: str, command: bool) -> Vec<SectionState> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = if audit_is_file(doc_path) {
+        let raw = docs_read_text(doc_path)?
+        docs_strip_frontmatter(raw)
+    } else {
+        ""
+    }
+    let keys = dip_section_keys(command)
+    let seen: Set<str> = Set.new()
+    let content: Map<str, u64> = Map.new()
+    let placeholders: Map<str, u64> = Map.new()
+    let absent: Set<str> = Set.new()
+    let fence = false
+    let comment = false
+    let section = ""
+    for line in docs_split_lines(text) {
+        if dip_is_fence_line(line) {
+            fence = !fence
+            continue
+        }
+        if !fence && line.contains("<!--") { comment = true }
+        if comment {
+            if line.contains("-->") { comment = false }
+            continue
+        }
+        let is_heading = false
+        let heading = ""
+        if !fence {
+            if line.len() > 2 && line.byte(0) == '#' && line.byte(1) == '#' && docs_is_space_byte(line.byte(2)) {
+                is_heading = true
+                let i: u64 = 0
+                while i < line.len() && line.byte(i) == '#' { i += 1 }
+                while i < line.len() && docs_is_space_byte(line.byte(i)) { i += 1 }
+                heading = line[i..line.len()].clone()
+            } else if line.starts_with("######") && line.len() > 6 && docs_is_space_byte(line.byte(6)) {
+                let i: u64 = 6
+                while i < line.len() && docs_is_space_byte(line.byte(i)) { i += 1 }
+                let rest = line[i..line.len()].clone()
+                if rest.starts_with("CLI") {
+                    let j: u64 = 3
+                    if j < rest.len() && docs_is_space_byte(rest.byte(j)) {
+                        while j < rest.len() && docs_is_space_byte(rest.byte(j)) { j += 1 }
+                        if rest[j..rest.len()].starts_with("Usage") {
+                            is_heading = true
+                            heading = "CLI Usage"
+                        }
+                    }
+                }
+            }
+        }
+        if is_heading {
+            let key = ""
+            if heading == "Overview" { key = "overview" }
+            if heading == "Usage" || heading == "CLI Usage" { key = "usage" }
+            if heading == "Options" { key = "options" }
+            if heading == "Examples" { key = "examples" }
+            if heading == "Exit codes" { key = "exit_codes" }
+            if heading == "Reads and writes" || heading == "Environment" { key = "reads_and_writes" }
+            if heading == "Side effects" { key = "side_effects" }
+            if heading == "Notes" || heading.starts_with("Necromancer") { key = "notes" }
+            if heading == "History" || heading == "Ritual History" { key = "history" }
+            if key != "" {
+                section = key.clone()
+                let _ = seen.insert(key)
+                continue
+            }
+            if section != "notes" { section = "" }
+            continue
+        }
+        if section != "" && dip_has_non_ws(line) {
+            if !fence && dip_has_heading_prefix(line) { continue }
+            let cur = content.get(section) ?? 0u64
+            let _ = content.insert(section.clone(), cur + 1)
+            if !fence && (line.contains("TODO:") || line.contains("Not found:")) {
+                let p = placeholders.get(section) ?? 0u64
+                let _ = placeholders.insert(section.clone(), p + 1)
+            }
+            if !fence && (line.starts_with("No sidecar notes are documented for `")
+                || line.starts_with("Not documented in the script help block.")
+                || line.starts_with("Purpose is not documented in the script header.")
+                || line.starts_with("Not documented in the script header.")
+                || line.starts_with("No side effects are documented in script annotations.")
+                || line.starts_with("CHANGELOG.md is unavailable.")) {
+                let _ = absent.insert(section.clone())
+            }
+        }
+    }
+    let out: Vec<SectionState> = []
+    for key in keys {
+        let state = if !seen.contains(key) { "missing" }
+            else if (placeholders.get(key) ?? 0u64) > 0 { "placeholder" }
+            else if absent.contains(key) { "missing" }
+            else if (content.get(key) ?? 0u64) > 0 { "populated" }
+            else { "empty" }
+        out.push(SectionState { key: key.clone(), state: state, placeholders: placeholders.get(key) ?? 0u64 })
+    }
+    out
+}
+
+priv fn dip_collect_sections(doc_path: str, command: bool, override: str) -> (Vec<SectionState>, u64, str, str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let states: Vec<SectionState> = []
+    if override != "" {
+        for key in dip_section_keys(command) {
+            states.push(SectionState { key: key.clone(), state: override.clone(), placeholders: 0u64 })
+        }
+    } else {
+        for st in dip_section_states(doc_path, command)? { states.push(st.clone()) }
+    }
+    let gaps: u64 = 0
+    let text = ""
+    let json = "{"
+    for i in 0..states.len() {
+        let st = states[i]
+        if st.state != "populated" && st.state != "exempt" { gaps += 1 }
+        if i > 0 { text.push("; ") }
+        text.push(dip_underscores_to_spaces(st.key))
+        text.push(": ")
+        text.push(st.state)
+        if i > 0 { json.push(",") }
+        json.push("\"${st.key}\":{\"state\":\"${st.state}\",\"placeholders\":${st.placeholders}}")
+    }
+    json.push("}")
+    (states, gaps, text, json)
+}
+
+priv fn dip_expected_doc(c: DipCtx, file: str) -> str {
+    let base = docs_base_no_ext(file)
+    if base == file { "${c.docs}/$file.md" } else { "${c.docs}/$base.md" }
+}
+
+priv fn dip_is_excluded(c: DipCtx, file: str) -> bool {
+    for excl in c.excludes.items_view() {
+        if docs_path_is_under(file, excl) { return true }
+    }
+    false
+}
+
+priv fn dip_load_whitelist(mut c: DipCtx) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let path = "${c.config}/dip-whitelist.txt"
+    if !audit_is_file(path) { return }
+    let text = docs_read_text(path)?
+    for raw in docs_split_lines(text) {
+        let line = docs_trim_ws(raw)
+        if line == "" || line.starts_with("#") { continue }
+        if line.starts_with("exempt:") {
+            let entry = line[7..line.len()].clone()
+            let bar = entry.find_from("|", 0) catch { std.NotFound { .. } => continue }
+            let target = docs_trim_ws(entry[0..bar].clone())
+            let reason = docs_trim_ws(entry[bar + 1..entry.len()].clone())
+            if target == "" || reason == "" || !docs_path_stays_under(c.root, target) {
+                dip_warn("Ignoring invalid target exemption: $line")?
+                continue
+            }
+            let _ = c.exempt.insert(target, reason)
+        } else {
+            let _ = c.whitelist.insert("${c.root}/$line")
+        }
+    }
+}
+
+priv fn dip_load_excludes(mut c: DipCtx) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let autopsy = "${c.report}/autopsy-outputs.md"
+    if audit_is_file(autopsy) {
+        dip_log(mut c, "INFO", "Reading autopsy outputs report for artifact exclusions...")?
+        let text = docs_read_text(autopsy)?
+        for line in docs_split_lines(text) {
+            if line.len() < 3 || line.byte(0) != '|' { continue }
+            let i: u64 = 1
+            if !docs_is_space_byte(line.byte(i)) { continue }
+            while i < line.len() && docs_is_space_byte(line.byte(i)) { i += 1 }
+            if i >= line.len() || line.byte(i) < '0' || line.byte(i) > '9' { continue }
+            let parts = line.split("|")
+            if parts.len() < 4 { continue }
+            let col = docs_trim_ws(parts[3].clone())
+            let cleaned = ""
+            for k in 0..col.len() {
+                if col.byte(k) != '`' { cleaned.push(col[k..k + 1].clone()) }
+            }
+            let path_col = ""
+            let j: u64 = 0
+            while j < cleaned.len() && !docs_is_space_byte(cleaned.byte(j)) {
+                path_col.push(cleaned[j..j + 1].clone())
+                j += 1
+            }
+            if path_col.contains("(unresolved:") {
+                let pos = path_col.find_from("/(", 0) catch { std.NotFound { .. } => continue }
+                let known_dir = path_col[0..pos].clone()
+                if known_dir != "" && !known_dir.starts_with("-") {
+                    let _ = c.excludes.insert(known_dir)
+                }
+                continue
+            }
+            if path_col == "" || path_col == "-" { continue }
+            let _ = c.excludes.insert(path_col.clone())
+            let dir_path = docs_dirname(path_col)
+            if dir_path != "." && !dir_path.starts_with("-") && dir_path.len() >= 2 {
+                if docs_path_is_under(dir_path, "output")
+                    || docs_path_is_under(dir_path, "tmp")
+                    || docs_path_is_under(dir_path, "bones/tmp")
+                    || docs_path_is_under(dir_path, "bones/logs")
+                    || docs_path_is_under(dir_path, "bones/reports")
+                    || docs_path_is_under(dir_path, "bones/archive")
+                    || docs_path_is_under(dir_path, "bones/book-reports")
+                    || docs_path_is_under(dir_path, "bones/releases") {
+                    let _ = c.excludes.insert(dir_path)
+                }
+            }
+        }
+    } else {
+        c.degraded_autopsy = true
+        dip_warn("Autopsy report missing at $autopsy — artifact exclusion degraded. Run: ./rotkeeper.sh autopsy --all")?
+    }
+    for hard in [".git", ".github", ".vscode", ".idea"] {
+        let _ = c.excludes.insert(hard.clone())
+    }
+    let _ = c.excludes.insert(docs_strip_root(c.root, c.content))
+    let _ = c.excludes.insert(docs_strip_root(c.root, c.output))
+    let _ = c.excludes.insert("bones/archive")
+    let _ = c.excludes.insert("bones/archive/releases")
+    let _ = c.excludes.insert("bones/tmp")
+    let _ = c.excludes.insert("bones/logs")
+    let _ = c.excludes.insert("bones/reports")
+    let _ = c.excludes.insert("bones/book-reports")
+    let _ = c.excludes.insert("bones/meta")
+    let _ = c.excludes.insert(docs_strip_root(c.root, c.assets))
+    let blessed_file = "${c.root}/.blessed"
+    if audit_is_file(blessed_file) {
+        let btext = docs_read_text(blessed_file)?
+        for raw in docs_split_lines(btext) {
+            let t = docs_trim_ws(raw)
+            if t == "" || t.starts_with("#") { continue }
+            if t.contains("/") || t.starts_with(".") || t.contains(".") || audit_exists("${c.root}/$t") {
+                c.blessed.push(t.clone())
+                let _ = c.excludes.insert(t)
+            } else {
+                dip_log(mut c, "DEBUG", "Ignoring non-path .blessed entry: $t")?
+            }
+        }
+    }
+}
+
+priv fn dip_load_fsbook(mut c: DipCtx, s: Site) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let catalog = "${c.book_report}/rotkeeper-files.md"
+    if !audit_is_file(catalog) {
+        dip_warn("FSBook catalog not found at $catalog. Attempting one-shot generation via rc-book --fsbook...")?
+        if c.dry {
+            dip_log(mut c, "DRY-RUN", "Would generate fsbook catalog at $catalog")?
+        } else {
+            let args: Vec<str> = ["book", "--fsbook"]
+            let outcome = book_command(s, args) catch { Problem { .. } => Outcome { text: "", code: 1 }, std.sys.IoError { .. } => Outcome { text: "", code: 1 } }
+            if outcome.code != 0 { dip_warn("rc-book --fsbook failed")? }
+        }
+    }
+    if audit_is_file(catalog) {
+        dip_log(mut c, "INFO", "Reading fsbook catalog for file discovery...")?
+        let text = docs_read_text(catalog)?
+        for line in docs_split_lines(text) {
+            if !line.starts_with("- ") { continue }
+            let raw = docs_trim_ws(line[2..line.len()].clone())
+            let file_path = if raw.starts_with("./") { raw[2..raw.len()].clone() } else { raw.clone() }
+            if file_path == "" { continue }
+            if dip_is_excluded(c, file_path) { continue }
+            if file_path.ends_with(".png") || file_path.ends_with(".css") || file_path.ends_with(".jpg")
+                || file_path.ends_with(".jpeg") || file_path.ends_with(".gif") || file_path.ends_with(".svg")
+                || file_path.ends_with(".ico") || file_path.ends_with(".woff") || file_path.ends_with(".woff2")
+                || file_path.ends_with(".ttf") || file_path.ends_with(".map") || file_path.ends_with(".DS_Store")
+                || file_path.ends_with(".db") { continue }
+            if file_path.ends_with(".md") || file_path.ends_with(".textile") || file_path.ends_with(".cook") { continue }
+            c.core_files.push(file_path.clone())
+            let _ = c.core_set.insert(file_path)
+        }
+    } else {
+        c.degraded_fsbook = true
+        dip_warn("FSBook catalog still missing — core discovery skipped. Run: ./rotkeeper.sh book --fsbook. Audit will not move/stub based on incomplete inventory.")?
+    }
+    let exempt_keys: Vec<str> = []
+    for k in c.exempt.keys_view() { exempt_keys.push(k.clone()) }
+    exempt_keys.sort()
+    for file in exempt_keys {
+        if audit_is_file("${c.root}/$file") && !c.core_set.contains(file) {
+            c.core_files.push(file.clone())
+            let _ = c.core_set.insert(file.clone())
+        }
+    }
+}
+
+priv fn dip_build_ownership(mut c: DipCtx) -> () needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    for file in c.core_files.clone() {
+        let doc_path = dip_expected_doc(c, file)
+        if c.expected_docs.contains(doc_path) {
+            let prev = c.expected_docs.get(doc_path) ?? ""
+            if prev != file {
+                dip_error("Ownership collision: '$prev' and '$file' both map to doc path '$doc_path'")
+                c.collisions.push((doc_path.clone(), prev, file.clone()))
+                continue
+            }
+        }
+        let _ = c.expected_docs.insert(doc_path, file.clone())
+    }
+    if c.collisions.len() > 0 {
+        dip_warn("Detected ${c.collisions.len()} ownership collision(s); first mapping retained, extras reported.")?
+    }
+}
+
+priv fn dip_walk_dirs(root: str, rel: str, mut out: Vec<str>) -> () needs { std.sys.Fs } {
+    let base = if rel == "" { root.clone() } else { "$root/$rel" }
+    let entries = std.sys.Fs.list(base) catch { std.sys.IoError { .. } => return }
+    for e in entries {
+        if e.kind == .Dir {
+            let child = if rel == "" { e.name.clone() } else { "$rel/${e.name}" }
+            out.push(child.clone())
+            dip_walk_dirs(root, child, mut out)
+        }
+    }
+}
+
+priv fn dip_index_souls(mut c: DipCtx) -> () needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if !audit_is_dir(c.meta) { return }
+    dip_log(mut c, "INFO", "Indexing structural soul sidecars from metadata registry...")?
+    let files = docs_walk_files(c.meta, "")
+    for rel in files {
+        if rel.ends_with(".soul.md") {
+            let origin = rel[0..rel.len() - 8].clone()
+            let _ = c.soul_targets.insert(origin, "${c.meta}/$rel")
+        }
+    }
+}
+
+priv fn dip_is_blessed(c: DipCtx, doc: str, target: str) -> bool {
+    let rel_doc = docs_strip_root(c.root, doc)
+    for b in c.blessed {
+        if docs_path_is_under(rel_doc, b) { return true }
+        if target != "" && docs_path_is_under(target, b) { return true }
+    }
+    false
+}
+
+priv fn dip_handle_obsolete(mut c: DipCtx) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    dip_log(mut c, "INFO", "Checking for obsolete docs...")?
+    let exts: Vec<str> = ["md", "textile", "cook"]
+    let docs_rel = docs_strip_root(c.root, c.docs)
+    let help_rel = docs_strip_root(c.root, c.help)
+    let found: Vec<str> = []
+    for rel in docs_find_ext(c.root, docs_rel, exts.clone()) { found.push("${c.root}/$rel") }
+    if audit_is_dir(c.help) {
+        for rel in docs_find_ext(c.root, help_rel, exts) { found.push("${c.root}/$rel") }
+    }
+    c.existing_docs = found
+    for doc in c.existing_docs.clone() {
+        if doc == c.matrix_file { continue }
+        let raw = docs_read_text(doc)?
+        let has_tf_line = docs_contains_line_prefix(raw, "target_file:")
+        let target_file_check = if has_tf_line { docs_frontmatter_field(raw, "target_file") } else { "" }
+        if target_file_check == "" && !c.expected_docs.contains(doc) && docs_frontmatter_field(raw, "doc_type") == "guide" {
+            c.authored_guides.push(doc.clone())
+            continue
+        }
+        if c.whitelist.contains(doc) { continue }
+        if target_file_check != "" && c.exempt.contains(target_file_check) { continue }
+        if dip_is_blessed(c, doc, target_file_check) { continue }
+        if c.expected_docs.contains(doc) { continue }
+        if target_file_check == "" {
+            c.unowned.push(doc.clone())
+            continue
+        }
+        if c.core_set.contains(target_file_check) {
+            c.unowned.push(doc.clone())
+            dip_warn("Misplaced doc (target still core, unexpected path): $doc → target_file=$target_file_check")?
+            continue
+        }
+        if c.degraded_fsbook {
+            dip_warn("Skipping obsolete move (fsbook degraded, inventory incomplete): $doc")?
+            c.unowned.push(doc.clone())
+            continue
+        }
+        let rel_path = if doc.starts_with("${c.docs}/") { doc[c.docs.len() + 1..doc.len()].clone() } else { doc.clone() }
+        if rel_path == doc {
+            c.unowned.push(doc.clone())
+            dip_warn("Keeping doc outside DOCS_DIR; ownership needs review: $doc")?
+            continue
+        }
+        if rel_path.starts_with("/") || rel_path.contains("..") {
+            dip_error("Refuse obsolete move — unsafe relative path: $rel_path")
+            continue
+        }
+        if !docs_path_stays_under(c.obsolete_dir, rel_path) {
+            let dest_probe = "${c.obsolete_dir}/$rel_path"
+            if !dest_probe.starts_with("${c.obsolete_dir}/") {
+                dip_error("Refuse obsolete move — destination would escape OBSOLETE_DIR: $dest_probe")
+                continue
+            }
+        }
+        let dest_path = "${c.obsolete_dir}/$rel_path"
+        let dest_dir = docs_dirname(dest_path)
+        if c.dry {
+            dip_log(mut c, "DRY-RUN", "Would whisk obsolete doc: $doc -> $dest_path")?
+            c.obsolete_moved.push(rel_path)
+        } else {
+            let made = try { std.sys.Fs.make_dir_all(dest_dir)?; true } catch { std.sys.IoError { .. } => false }
+            if !made {
+                dip_error("Cannot create obsolete dest dir (move aborted, source kept): $dest_dir")
+                continue
+            }
+            if audit_exists(dest_path) {
+                dip_error("Obsolete dest already exists (move aborted, source kept): $dest_path")
+                continue
+            }
+            let moved = try { std.sys.Fs.rename(doc, dest_path)?; true } catch { std.sys.IoError { .. } => false }
+            if !moved {
+                dip_error("Failed to move obsolete doc (source kept): $doc")
+                continue
+            }
+            if audit_exists(doc) {
+                dip_error("Obsolete dest already exists (move aborted, source kept): $dest_path")
+                continue
+            }
+            dip_log(mut c, "INFO", "Whisked obsolete doc: $rel_path (target_file=$target_file_check no longer core)")?
+            c.obsolete_moved.push(rel_path)
+        }
+    }
+}
+
+priv fn dip_build_history(root: str, script: str) -> str needs { std.sys.Fs } {
+    let path = "$root/CHANGELOG.md"
+    if !audit_is_file(path) { return "CHANGELOG.md is unavailable." }
+    let text = docs_read_text(path) catch { std.sys.IoError { .. } => return "CHANGELOG.md is unavailable." }
+    let out = ""
+    let heading = ""
+    let previous = ""
+    let bullet = ""
+    let found = false
+    let script_lower = lower(script)
+    for line in docs_split_lines(text) {
+        if line.starts_with("## ") {
+            if bullet != "" && lower(bullet).contains(script_lower) {
+                if heading != previous {
+                    out.push("#")
+                    out.push(heading)
+                    out.push("\n\n")
+                    previous = heading.clone()
+                }
+                out.push(bullet)
+                out.push("\n")
+                found = true
+            }
+            bullet = ""
+            heading = line.clone()
+            continue
+        }
+        if line.starts_with("#") {
+            if bullet != "" && lower(bullet).contains(script_lower) {
+                if heading != previous {
+                    out.push("#")
+                    out.push(heading)
+                    out.push("\n\n")
+                    previous = heading.clone()
+                }
+                out.push(bullet)
+                out.push("\n")
+                found = true
+            }
+            bullet = ""
+            continue
+        }
+        if line.starts_with("- ") || line.starts_with("* ") || line.starts_with("+ ") {
+            if bullet != "" && lower(bullet).contains(script_lower) {
+                if heading != previous {
+                    out.push("#")
+                    out.push(heading)
+                    out.push("\n\n")
+                    previous = heading.clone()
+                }
+                out.push(bullet)
+                out.push("\n")
+                found = true
+            }
+            bullet = line.clone()
+            bullet.push("\n")
+            continue
+        }
+        if bullet != "" && line.len() > 0 && docs_is_space_byte(line.byte(0)) && !docs_is_ws_only(line) {
+            bullet.push(line)
+            bullet.push("\n")
+            continue
+        }
+        if docs_is_ws_only(line) { continue }
+        if bullet != "" && lower(bullet).contains(script_lower) {
+            if heading != previous {
+                out.push("#")
+                out.push(heading)
+                out.push("\n\n")
+                previous = heading.clone()
+            }
+            out.push(bullet)
+            out.push("\n")
+            found = true
+        }
+        bullet = ""
+    }
+    if bullet != "" && lower(bullet).contains(script_lower) {
+        if heading != previous {
+            out.push("#")
+            out.push(heading)
+            out.push("\n\n")
+            previous = heading.clone()
+        }
+        out.push(bullet)
+        out.push("\n")
+        found = true
+    }
+    if !found { return "No matching entries in CHANGELOG.md." }
+    dip_trim_trailing_newlines(out)
+}
+
+priv fn dip_sidecar_path(c: DipCtx, target_file: str) -> str needs { std.sys.Fs } {
+    if target_file.contains("..") { return "${c.meta}/null.soul.md" }
+    if audit_is_dir("${c.root}/$target_file") {
+        "${c.meta}/$target_file.soul.md"
+    } else {
+        "${c.meta}/${docs_base_no_ext(target_file)}.soul.md"
+    }
+}
+
+priv fn dip_read_sidecar_body(c: DipCtx, target_file: str) -> str needs { std.sys.Fs } {
+    let sidecar = dip_sidecar_path(c, target_file)
+    if !audit_is_file(sidecar) { return "" }
+    let raw = docs_read_text(sidecar) catch { std.sys.IoError { .. } => return "" }
+    dip_trim_trailing_newlines(docs_strip_frontmatter(raw))
+}
+
+priv fn dip_build_soul_content(c: DipCtx, target_file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let soulbody = dip_read_sidecar_body(c, target_file)
+    if docs_is_ws_only(soulbody) {
+        let origin = docs_base_no_ext(target_file)
+        let sidecar = c.soul_targets.get(origin) ?? ""
+        if sidecar != "" && audit_is_file(sidecar) {
+            let raw = docs_read_text(sidecar)?
+            let lines = docs_split_lines(raw)
+            if lines.len() > 0 && lines[0] == "---" {
+                let close: Option<u64> = .None
+                for i in 1..lines.len() {
+                    if lines[i] == "---" { close = .Some(i); break }
+                }
+                if close is .Some(idx) {
+                    let rest: Vec<str> = []
+                    for i in idx + 1..lines.len() { rest.push(lines[i].clone()) }
+                    soulbody = dip_join_lines(rest)
+                } else {
+                    soulbody = ""
+                }
+            } else {
+                soulbody = dip_join_lines(lines)
+            }
+        }
+    }
+    if soulbody.contains("<!-- DIP-") {
+        let lines = docs_split_lines(soulbody)
+        let stop = lines.len()
+        for i in 0..lines.len() {
+            if dip_is_extracted_marker(lines[i]) { stop = i; break }
+        }
+        while stop > 0 && docs_is_ws_only(lines[stop - 1]) { stop -= 1 }
+        if stop > 0 {
+            let last = lines[stop - 1]
+            if dip_after_hashes(last) is .Some(rest) {
+                if dip_word_boundary(rest, "Notes") || rest.starts_with("Necromancer") { stop -= 1 }
+            }
+        }
+        while stop > 0 && docs_is_ws_only(lines[stop - 1]) { stop -= 1 }
+        let kept: Vec<str> = []
+        for i in 0..stop { kept.push(lines[i].clone()) }
+        soulbody = dip_join_lines(kept)
+    }
+    if docs_is_ws_only(soulbody) {
+        return "No sidecar notes are documented for `$target_file`."
+    }
+    soulbody
+}
+
+priv fn dip_script_header_field(root: str, target_file: str, field: str) -> str needs { std.sys.Fs } {
+    let path = "$root/$target_file"
+    if !audit_is_file(path) { return "" }
+    let text = docs_read_text(path) catch { std.sys.IoError { .. } => return "" }
+    let out: Vec<str> = []
+    let grab = false
+    for line in docs_split_lines(text) {
+        let matched = false
+        if line.len() > 1 && line.byte(0) == '#' {
+            let i: u64 = 1
+            if i < line.len() && docs_is_space_byte(line.byte(i)) {
+                while i < line.len() && docs_is_space_byte(line.byte(i)) { i += 1 }
+                let rest = line[i..line.len()].clone()
+                if rest.starts_with(field) {
+                    let j = field.len()
+                    while j < rest.len() && docs_is_space_byte(rest.byte(j)) { j += 1 }
+                    if j < rest.len() && rest.byte(j) == ':' {
+                        let k = j + 1
+                        while k < rest.len() && docs_is_space_byte(rest.byte(k)) { k += 1 }
+                        out.push(rest[k..rest.len()].clone())
+                        grab = true
+                        matched = true
+                    }
+                }
+            }
+        }
+        if matched { continue }
+        if grab && line.len() > 0 && line.byte(0) == '#' {
+            let i: u64 = 1
+            let ws: u64 = 0
+            while i < line.len() && docs_is_space_byte(line.byte(i)) { ws += 1; i += 1 }
+            if ws >= 3 && i < line.len() {
+                out.push(line[i..line.len()].clone())
+                continue
+            }
+        }
+        if grab { break }
+    }
+    dip_join_lines(out)
+}
+
+priv fn dip_help_section_header(body: str) -> Option<str> {
+    if body.len() < 2 || !body.ends_with(":") { return .None }
+    let name = body[0..body.len() - 1].clone()
+    if name.len() == 0 { return .None }
+    let first = name.byte(0)
+    if !((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z')) { return .None }
+    for i in 1..name.len() {
+        let b = name.byte(i)
+        if !((b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == ' ' || b == '/' || b == '-') { return .None }
+    }
+    .Some(name)
+}
+
+priv fn dip_script_help_section(root: str, target_file: str, section: str, version: str) -> str needs { std.sys.Fs } {
+    let path = "$root/$target_file"
+    if !audit_is_file(path) { return "" }
+    let text = docs_read_text(path) catch { std.sys.IoError { .. } => return "" }
+    let out: Vec<str> = []
+    let help = false
+    let selected = false
+    for line in docs_split_lines(text) {
+        let trimmed = docs_trim_trailing_ws(line)
+        if trimmed == "# @HELP" { help = true; continue }
+        if trimmed == "# @END-HELP" { break }
+        if !help { continue }
+        let body = dip_strip_hash_prefix(line)
+        if dip_help_section_header(body) is .Some(name) {
+            selected = (name == section)
+            if section == "Options" {
+                selected = !(name == "Usage" || name == "Description" || name == "Examples" || name == "Exit codes")
+                if selected && name != "Options" { out.push("$name:") }
+            }
+            continue
+        }
+        if selected {
+            let content = body
+            if content.starts_with("  ") { content = content[2..content.len()].clone() }
+            content = docs_replace_all(content, "{VERSION}", version)
+            out.push(content)
+        }
+    }
+    dip_join_lines(out)
+}
+
+priv fn dip_yaml_scalar(s: str) -> str {
+    if s.contains("\n") {
+        let out = "|-\n"
+        let lines = docs_split_lines(s)
+        for i in 0..lines.len() {
+            out.push("  ")
+            out.push(lines[i])
+            if i + 1 < lines.len() { out.push("\n") }
+        }
+        return out
+    }
+    if s == "" { return "''" }
+    let needs_quote = s != docs_trim_ws(s)
+    if s.contains(": ") || s.contains(" #") { needs_quote = true }
+    let first = s.byte(0)
+    if first == '-' || first == '?' || first == ':' || first == ',' || first == '[' || first == ']'
+        || first == '{' || first == '}' || first == '#' || first == '&' || first == '*' || first == '!'
+        || first == '|' || first == '>' || first == '\'' || first == '"' || first == '%' || first == '@'
+        || first == '`' {
+        needs_quote = true
+    }
+    if needs_quote {
+        let out = "'"
+        for i in 0..s.len() {
+            if s.byte(i) == '\'' { out.push("''") } else { out.push(s[i..i + 1].clone()) }
+        }
+        out.push("'")
+        return out
+    }
+    s.clone()
+}
+
+priv fn dip_side_effects(root: str, target_file: str) -> str needs { std.sys.Fs } {
+    let path = "$root/$target_file"
+    if !audit_is_file(path) { return "No side effects are documented in script annotations." }
+    let text = docs_read_text(path) catch { std.sys.IoError { .. } => return "No side effects are documented in script annotations." }
+    let out: Vec<str> = []
+    let found = false
+    let grab = false
+    for line in docs_split_lines(text) {
+        let t = docs_trim_leading_ws(line)
+        if t.starts_with("# SIDE EFFECT (") {
+            let rest = t[15..t.len()].clone()
+            let pos = rest.find_from("):", 0) catch { std.NotFound { .. } => rest.len() }
+            if pos < rest.len() {
+                let before = rest[0..pos].clone()
+                let after = docs_trim_leading_ws(rest[pos + 2..rest.len()].clone())
+                out.push("- **$before:** $after")
+            } else {
+                out.push("- **$rest")
+            }
+            found = true
+            grab = true
+            continue
+        }
+        let trimmed = docs_trim_leading_ws(line)
+        if grab && trimmed.len() > 0 && trimmed.byte(0) == '#' {
+            let i: u64 = 1
+            let ws: u64 = 0
+            while i < trimmed.len() && docs_is_space_byte(trimmed.byte(i)) { ws += 1; i += 1 }
+            if ws >= 1 && i < trimmed.len() {
+                out.push("  ${trimmed[i..trimmed.len()].clone()}")
+                continue
+            }
+        }
+        grab = false
+    }
+    if !found { return "No side effects are documented in script annotations." }
+    dip_join_lines(out)
+}
+
+priv fn dip_nest_h2(content: str) -> str {
+    let out: Vec<str> = []
+    let fence = false
+    for line in docs_split_lines(content) {
+        if line.starts_with("```") {
+            fence = !fence
+            out.push(line.clone())
+            continue
+        }
+        if !fence && line.starts_with("## ") {
+            out.push("### ${line[3..line.len()].clone()}")
+            continue
+        }
+        out.push(line.clone())
+    }
+    dip_join_lines(out)
+}
+
+priv fn dip_build_command_reference(c: DipCtx, target_file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let script_name = docs_basename(target_file)
+    let purpose = dip_script_header_field(c.root, target_file, "Purpose")
+    let purpose_text = if docs_is_ws_only(purpose) { "Purpose is not documented in the script header." } else { purpose }
+    let slug = if script_name.ends_with(".sh") { script_name[0..script_name.len() - 3].clone() } else { script_name.clone() }
+    let out = "---\nreference_contract: rotkeeper.command-reference.v1\n"
+    out.push("title: ${dip_yaml_scalar(script_name)}\n")
+    out.push("slug: ${dip_yaml_scalar(slug)}\n")
+    out.push("target_file: ${dip_yaml_scalar(target_file)}\n")
+    out.push("template: rotkeeper-doc.html\nstatus: active\n")
+    out.push("version: ${dip_yaml_scalar(c.version)}\n")
+    out.push("author: Rotkeeper DIP\nproject: Rotkeeper\n")
+    out.push("description: ${dip_yaml_scalar(purpose_text)}\n---\n\n")
+    out.push("# $script_name\n\n## Overview\n\n$purpose_text\n\nSource: `$target_file`.\n\n")
+    for section in ["Usage", "Options", "Examples", "Exit codes"] {
+        let content = dip_script_help_section(c.root, target_file, section, c.version)
+        let norm = dip_normalize_body(content)
+        out.push("## $section\n\n")
+        if !docs_is_ws_only(norm) {
+            if section == "Usage" || section == "Examples" {
+                out.push("```bash\n$norm\n```\n\n")
+            } else {
+                out.push("```text\n$norm\n```\n\n")
+            }
+        } else {
+            out.push("Not documented in the script help block. Consult the source; no command behavior is inferred.\n\n")
+        }
+    }
+    out.push("## Reads and writes\n\n")
+    let env_content = dip_script_header_field(c.root, target_file, "Env assumptions")
+    if docs_is_ws_only(env_content) { env_content = "Not documented in the script header." }
+    out.push("**Environment:** $env_content\n\n")
+    let cwd_content = dip_script_header_field(c.root, target_file, "CWD assumptions")
+    if docs_is_ws_only(cwd_content) { cwd_content = "Not documented in the script header." }
+    out.push("**Working directory:** $cwd_content\n\n")
+    let io_content = dip_script_header_field(c.root, target_file, "Input/Output contracts")
+    if docs_is_ws_only(io_content) { io_content = "Not documented in the script header." }
+    out.push("**Inputs and outputs:** $io_content\n\n")
+    out.push("## Side effects\n\n")
+    let side = dip_side_effects(c.root, target_file)
+    out.push(side)
+    out.push("\n\n## Notes\n<!-- DIP-SOUL-EXTRACTED: command-reference.v1 -->\n\n")
+    let soul = dip_build_soul_content(c, target_file)?
+    let nested = dip_nest_h2(soul)
+    let norm_soul = dip_normalize_body(nested)
+    out.push(norm_soul)
+    out.push("\n\n## History\n<!-- DIP-HISTORY-EXTRACTED: command-reference.v1 -->\n\n")
+    let hist = dip_build_history(c.root, script_name)
+    out.push(hist)
+    out
+}
+
+priv fn dip_build_command_index(c: DipCtx) -> (bool, str) needs { std.sys.Fs } {
+    let path = "${c.root}/rotkeeper.sh"
+    if !audit_is_file(path) { return (false, "") }
+    let text = docs_read_text(path) catch { std.sys.IoError { .. } => return (false, "") }
+    let lines = docs_split_lines(text)
+    let help = false
+    let commands = false
+    let order: Vec<str> = []
+    let descriptions: Map<str, str> = Map.new()
+    let bad = false
+    for line in lines {
+        if line == "# @HELP" { help = true; continue }
+        if line == "# @END-HELP" { help = false; continue }
+        if !help { continue }
+        let body = dip_strip_hash_prefix(line)
+        if dip_help_section_header(body) is .Some(name) {
+            commands = (name == "Commands")
+            continue
+        }
+        if commands && body.len() > 0 && docs_is_space_byte(body.byte(0)) {
+            let i: u64 = 0
+            while i < body.len() && docs_is_space_byte(body.byte(i)) { i += 1 }
+            let start = i
+            if i < body.len() && body.byte(i) >= 'a' && body.byte(i) <= 'z' {
+                while i < body.len() {
+                    let b = body.byte(i)
+                    if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' { i += 1 } else { break }
+                }
+                if i < body.len() && docs_is_space_byte(body.byte(i)) {
+                    let cmd = body[start..i].clone()
+                    while i < body.len() && docs_is_space_byte(body.byte(i)) { i += 1 }
+                    let desc = body[i..body.len()].clone()
+                    if desc.starts_with("<") {
+                        let close = desc.find_from(">", 0) catch { std.NotFound { .. } => desc.len() }
+                        if close < desc.len() && close + 1 < desc.len() && docs_is_space_byte(desc.byte(close + 1)) {
+                            let k = close + 1
+                            while k < desc.len() && docs_is_space_byte(desc.byte(k)) { k += 1 }
+                            desc = desc[k..desc.len()].clone()
+                        }
+                    }
+                    if descriptions.contains(cmd) { bad = true }
+                    order.push(cmd.clone())
+                    let _ = descriptions.insert(cmd, desc)
+                }
+            }
+        }
+    }
+    let dispatch = false
+    let arm = ""
+    let targets: Map<str, str> = Map.new()
+    let arms: Vec<str> = []
+    for line in lines {
+        if line == "case \"$$command\" in" { dispatch = true; continue }
+        if !dispatch { continue }
+        if line.len() > 0 && docs_is_space_byte(line.byte(0)) {
+            let i: u64 = 0
+            while i < line.len() && docs_is_space_byte(line.byte(i)) { i += 1 }
+            let rest = line[i..line.len()].clone()
+            if rest.ends_with(")") && rest.len() > 1 {
+                let name = rest[0..rest.len() - 1].clone()
+                let ok = name.len() > 0 && name.byte(0) >= 'a' && name.byte(0) <= 'z'
+                if ok {
+                    for k in 1..name.len() {
+                        let b = name.byte(k)
+                        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '|' || b == '-') { ok = false }
+                    }
+                }
+                if ok { arm = name; continue }
+            }
+            if rest == ";;" { arm = ""; continue }
+        }
+        if arm != "" && line.contains("\"$$BONES/rc-") {
+            let pos = line.find_from("\"$$BONES/", 0) catch { std.NotFound { .. } => continue }
+            let start = pos + 1
+            let end = line.find_from("\"", start) catch { std.NotFound { .. } => continue }
+            let target = line[start..end].clone()
+            if target.starts_with("$$BONES/") { target = "bones/scripts/${target[7..target.len()].clone()}" }
+            for alias in arm.split("|") {
+                let _ = targets.insert(alias.clone(), target.clone())
+            }
+            arms.push(arm.clone())
+        }
+    }
+    if order.len() == 0 || bad { return (false, "") }
+    for a in arms {
+        let found = false
+        for alias in a.split("|") {
+            if descriptions.contains(alias) { found = true }
+        }
+        if !found { return (false, "") }
+    }
+    for cmd in order {
+        if !targets.contains(cmd) { return (false, "") }
+    }
+    let out = "| Command | Purpose | Reference |\n| --- | --- | --- |\n"
+    for cmd in order {
+        let target = targets.get(cmd) ?? ""
+        if !audit_is_file("${c.root}/$target") { return (false, "") }
+        let doc_full = dip_expected_doc(c, target)
+        let doc = if doc_full.starts_with("${c.docs}/") { doc_full[c.docs.len() + 1..doc_full.len()].clone() } else { doc_full.clone() }
+        let desc = docs_replace_all(descriptions.get(cmd) ?? "", "|", "\\|")
+        let ref = if doc.ends_with(".md") { doc[0..doc.len() - 3].clone() } else { doc.clone() }
+        out.push("| `$cmd` | $desc | [${docs_basename(target)}]($ref.html) |\n")
+    }
+    (true, out)
+}
+
+priv fn dip_refresh_command_index(mut c: DipCtx) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let doc = "${c.docs}/index.md"
+    if !audit_is_file(doc) { return }
+    let text = docs_read_text(doc)?
+    if !text.contains("<!-- DIP-COMMAND-INDEX-") { return }
+    let lines = docs_split_lines(text)
+    let starts: u64 = 0
+    let ends: u64 = 0
+    let bad = false
+    for line in lines {
+        if line == "<!-- DIP-COMMAND-INDEX-START -->" {
+            starts += 1
+            if ends > 0 { bad = true }
+        } else if line == "<!-- DIP-COMMAND-INDEX-END -->" {
+            ends += 1
+            if starts == 0 { bad = true }
+        }
+    }
+    if !(starts == 1 && ends == 1 && !bad) {
+        fail error("Invalid command-index markers: $doc")
+    }
+    let (ok, content) = dip_build_command_index(c)
+    if !ok {
+        fail error("Dispatcher commands and help disagree; cannot generate the command index.")
+    }
+    let out = ""
+    let block = false
+    for line in lines {
+        if line == "<!-- DIP-COMMAND-INDEX-START -->" {
+            out.push(line)
+            out.push("\n")
+            out.push(content)
+            block = true
+            continue
+        }
+        if line == "<!-- DIP-COMMAND-INDEX-END -->" { block = false }
+        if !block {
+            out.push(line)
+            out.push("\n")
+        }
+    }
+    if dip_trim_trailing_newlines(out) != dip_trim_trailing_newlines(text) {
+        if c.dry {
+            dip_log(mut c, "DRY-RUN", "Would refresh dispatcher command index: $doc")?
+        } else {
+            docs_write_atomic(doc, out)?
+        }
+    }
+}
+
+priv fn dip_prepass(mut c: DipCtx) -> () needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    for doc in c.existing_docs.clone() {
+        if !audit_is_file(doc) { continue }
+        let raw = docs_read_text(doc)?
+        let tf = docs_frontmatter_field(raw, "target_file")
+        if tf != "" && c.exempt.contains(tf) { continue }
+        dip_migrate_pillar_names(mut c, doc)?
+        if tf != "" && !tf.ends_with(".sh") {
+            dip_stitch_pillar(mut c, doc, "DIP-ENV-EXTRACTED", "This file is not a script; no script environment contract applies.")?
+            dip_stitch_pillar(mut c, doc, "DIP-HELP-EXTRACTED", "This file has no command-line interface.")?
+            let history_content = dip_build_history(c.root, docs_basename(tf))
+            dip_stitch_pillar(mut c, doc, "DIP-HISTORY-EXTRACTED", history_content)?
+        }
+    }
+}
+
+priv fn dip_stub_missing(mut c: DipCtx) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    dip_log(mut c, "INFO", "Checking for missing docs...")?
+    let doc_paths: Vec<str> = []
+    for k in c.expected_docs.keys_view() { doc_paths.push(k.clone()) }
+    doc_paths.sort()
+    for doc_path in doc_paths {
+        let target_file = c.expected_docs.get(doc_path) ?? ""
+        if c.exempt.contains(target_file) { continue }
+        let rel_expected = docs_strip_root(c.root, doc_path)
+        if !doc_path.starts_with("${c.docs}/") || !docs_path_stays_under(c.root, rel_expected) {
+            dip_error("Refusing unsafe generated doc path outside ROOT_DIR/DOCS_DIR: $doc_path")
+            continue
+        }
+        if audit_is_file(doc_path) {
+            let raw = docs_read_text(doc_path)?
+            if !docs_is_ws_only(raw) { continue }
+            dip_log(mut c, "INFO", "Doc exists but is empty — restubbing: $doc_path")?
+        }
+        if c.dry {
+            dip_log(mut c, "DRY-RUN", "Would stub missing doc: $doc_path (target_file=$target_file)")?
+            continue
+        }
+        if target_file.ends_with(".sh") && audit_is_file("${c.root}/$target_file") {
+            let reference_content = dip_build_command_reference(c, target_file)?
+            docs_write_atomic(doc_path, "$reference_content\n")?
+            dip_log(mut c, "INFO", "Generated command reference: $doc_path")?
+            continue
+        }
+        let parent = std.path.parent(doc_path) ?? ""
+        if parent != "" { std.sys.Fs.make_dir_all(parent)? }
+        let base = docs_basename(doc_path)
+        let title = if base.ends_with(".md") { base[0..base.len() - 3].clone() } else { base.clone() }
+        let stub = "---\ntarget_file: \"$target_file\"\ndate: \"${c.date_str}\"\ntemplate: \"rotkeeper-doc.html\"\nstatus: \"stub\"\nversion: \"0.1.0\"\nauthor: \"Rotkeeper DIP\"\nproject: \"Rotkeeper\"\n---\n\n# $title\n\nDocumentation for `$target_file`. This file was auto-generated by the Document Improvement Project (DIP).\n\n## Overview\n<!-- DIP-GENERATED-MARKER: Overview -->\nTODO: Provide a brief overview of what this file does.\n\n## Usage\n<!-- DIP-HELP-EXTRACTED: 0000-00-00T00:00:00Z -->\nTODO: Stitch extracted help block.\n\n## Reads and writes\n<!-- DIP-ENV-EXTRACTED: 0000-00-00T00:00:00Z -->\nTODO: Stitch environment variables.\n\n## History\n<!-- DIP-HISTORY-EXTRACTED: 0000-00-00T00:00:00Z -->\nTODO: Stitch history.\n\n## Notes\n<!-- DIP-SOUL-EXTRACTED: 0000-00-00T00:00:00Z -->\nTODO: Stitch notes.\n"
+        docs_write_atomic(doc_path, stub)?
+        dip_log(mut c, "INFO", "Stubbed missing doc: $doc_path")?
+    }
+}
+
+priv fn dip_generate_refs(mut c: DipCtx) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    dip_log(mut c, "INFO", "Generating source-driven command references and reference pillars...")?
+    let doc_paths: Vec<str> = []
+    for k in c.expected_docs.keys_view() { doc_paths.push(k.clone()) }
+    doc_paths.sort()
+    for doc_path in doc_paths {
+        let target_file = c.expected_docs.get(doc_path) ?? ""
+        if c.exempt.contains(target_file) { continue }
+        if !audit_is_file(doc_path) { continue }
+        let rel_expected = docs_strip_root(c.root, doc_path)
+        if !doc_path.starts_with("${c.docs}/") || !docs_path_stays_under(c.root, rel_expected) {
+            dip_error("Refusing unsafe generated doc path outside ROOT_DIR/DOCS_DIR: $doc_path")
+            continue
+        }
+        let script_name = docs_basename(target_file)
+        if target_file.ends_with(".sh") {
+            if audit_is_file("${c.root}/$target_file") {
+                let raw = docs_read_text(doc_path)?
+                if docs_frontmatter_field(raw, "target_file") == target_file {
+                    let reference_content = dip_build_command_reference(c, target_file)?
+                    if reference_content != dip_trim_trailing_newlines(raw) {
+                        if c.dry {
+                            dip_log(mut c, "DRY-RUN", "Would regenerate command reference: $doc_path")?
+                        } else {
+                            docs_write_atomic(doc_path, "$reference_content\n")?
+                        }
+                    }
+                }
+            }
+            continue
+        }
+        let raw = docs_read_text(doc_path)?
+        let has_marker = raw.contains("<!-- DIP-ENV-EXTRACTED:") || raw.contains("<!-- DIP-HELP-EXTRACTED:")
+            || raw.contains("<!-- DIP-HISTORY-EXTRACTED:") || raw.contains("<!-- DIP-SOUL-EXTRACTED:")
+        if !has_marker {
+            let status_field = docs_frontmatter_field(raw, "status")
+            let tf = docs_frontmatter_field(raw, "target_file")
+            if lower(status_field) == "stub" || tf == target_file {
+                dip_ensure_markers(mut c, doc_path)?
+            } else {
+                continue
+            }
+        } else {
+            dip_ensure_markers(mut c, doc_path)?
+        }
+        let history_content = dip_build_history(c.root, script_name)
+        let soul_content = dip_build_soul_content(c, target_file)?
+        dip_stitch_pillar(mut c, doc_path, "DIP-ENV-EXTRACTED", "This file is not a script; no script environment contract applies.")?
+        dip_stitch_pillar(mut c, doc_path, "DIP-HELP-EXTRACTED", "This file has no command-line interface.")?
+        dip_stitch_pillar(mut c, doc_path, "DIP-HISTORY-EXTRACTED", history_content)?
+        dip_stitch_pillar(mut c, doc_path, "DIP-SOUL-EXTRACTED", soul_content)?
+    }
+}
+
+priv fn dip_sidecar_coverage(mut c: DipCtx) -> () needs { std.sys.Fs } {
+    let consumers: Map<str, str> = Map.new()
+    let exempt_sidecars: Set<str> = Set.new()
+    for file in c.core_files.clone() {
+        let origin = docs_base_no_ext(file)
+        let sidecar = c.soul_targets.get(origin) ?? ""
+        if sidecar == "" { continue }
+        if c.exempt.contains(file) {
+            let _ = exempt_sidecars.insert(sidecar)
+        } else {
+            let _ = consumers.insert(sidecar, "dip")
+        }
+    }
+    if audit_is_dir(c.content) {
+        let root_sidecar = c.soul_targets.get("rotkeeper") ?? ""
+        if root_sidecar != "" {
+            let prev = consumers.get(root_sidecar) ?? ""
+            let next = if prev != "" { "$prev,glue" } else { "glue" }
+            let _ = consumers.insert(root_sidecar, next)
+        }
+        let dirs: Vec<str> = []
+        dip_walk_dirs(c.content, "", mut dirs)
+        for rel in dirs {
+            let origin = rel.clone()
+            let sidecar = c.soul_targets.get(origin) ?? ""
+            if sidecar == "" { continue }
+            let prev = consumers.get(sidecar) ?? ""
+            let next = if prev != "" { "$prev,glue" } else { "glue" }
+            let _ = consumers.insert(sidecar, next)
+        }
+        let content_rel = docs_strip_root(c.root, c.content)
+        let exts: Vec<str> = ["md", "textile", "cook"]
+        for rel in docs_find_ext(c.root, content_rel, exts) {
+            let page_rel = if rel.starts_with("$content_rel/") { rel[content_rel.len() + 1..rel.len()].clone() } else { rel.clone() }
+            let origin = docs_base_no_ext(page_rel)
+            let sidecar = c.soul_targets.get(origin) ?? ""
+            if sidecar == "" { continue }
+            let prev = consumers.get(sidecar) ?? ""
+            let next = if prev != "" { "$prev,render" } else { "render" }
+            let _ = consumers.insert(sidecar, next)
+        }
+    }
+    let origins: Vec<str> = []
+    for k in c.soul_targets.keys_view() { origins.push(k.clone()) }
+    origins.sort()
+    for origin in origins {
+        let sidecar = c.soul_targets.get(origin) ?? ""
+        if !consumers.contains(sidecar) && !exempt_sidecars.contains(sidecar) {
+            c.orphans.push(docs_strip_root(c.root, sidecar))
+        }
+    }
+    c.orphans.sort()
+}
+
+priv fn dip_git_tree(mut store: git.object.Store, tree_by_oid: Map<str, git.Oid>, oid: git.Oid) -> Option<git.Oid> needs { std.sys.Fs } {
+    let key = oid.to_hex()
+    if tree_by_oid.contains(key) { return .Some(tree_by_oid.get(key) ?? oid) }
+    let commit = store.read_commit(oid) catch { git.Error.NotARepo | git.Error.BadGitFile | git.Error.InvalidOid | git.Error.ObjectNotFound | git.Error.AmbiguousPrefix | git.Error.BadObject { .. } | git.Error.BadPack { .. } | git.Error.BadPackIndex { .. } | git.Error.BadDelta { .. } | git.Error.DeltaDepthExceeded | git.Error.DeltaCycle | git.Error.ObjectTooLarge { .. } | git.Error.ChecksumMismatch | git.Error.DecompressFailed | git.Error.RefNotFound | git.Error.BadRef | git.Error.RefLoop | git.Error.BadRevSpec | git.Error.PathNotFound | git.Error.UnsupportedFormat | git.Error.Index { .. } | std.sys.IoError { .. } => return .None }
+    .Some(commit.tree)
+}
+
+priv fn dip_git_path_oid(mut store: git.object.Store, tree: git.Oid, path: str) -> Option<git.Oid> needs { std.sys.Fs } {
+    let ent = store.read_tree_path(tree, path) catch { git.Error.NotARepo | git.Error.BadGitFile | git.Error.InvalidOid | git.Error.ObjectNotFound | git.Error.AmbiguousPrefix | git.Error.BadObject { .. } | git.Error.BadPack { .. } | git.Error.BadPackIndex { .. } | git.Error.BadDelta { .. } | git.Error.DeltaDepthExceeded | git.Error.DeltaCycle | git.Error.ObjectTooLarge { .. } | git.Error.ChecksumMismatch | git.Error.DecompressFailed | git.Error.RefNotFound | git.Error.BadRef | git.Error.RefLoop | git.Error.BadRevSpec | git.Error.PathNotFound | git.Error.UnsupportedFormat | git.Error.Index { .. } | std.sys.IoError { .. } => return .None }
+    .Some(ent.oid)
+}
+
+priv fn dip_git_date(ts: i64, tz_min: i32) -> str {
+    let dt = std.time.at_offset(std.time.Timestamp { ns: ts * 1_000_000_000i64 }, tz_min.to_i64() * 60i64)
+    std.time.format_civil(dt, "%Y-%m-%d")
+}
+
+priv fn dip_git_fill(root: str, repo: git.Repo, paths: Vec<str>, mut times: Map<str, i64>, mut dates: Map<str, str>) -> () needs { std.sys.Fs } {
+    let store_opt: Option<git.object.Store> = try { .Some(git.object.Store.open(repo)?) } catch { git.Error.NotARepo | git.Error.BadGitFile | git.Error.InvalidOid | git.Error.ObjectNotFound | git.Error.AmbiguousPrefix | git.Error.BadObject { .. } | git.Error.BadPack { .. } | git.Error.BadPackIndex { .. } | git.Error.BadDelta { .. } | git.Error.DeltaDepthExceeded | git.Error.DeltaCycle | git.Error.ObjectTooLarge { .. } | git.Error.ChecksumMismatch | git.Error.DecompressFailed | git.Error.RefNotFound | git.Error.BadRef | git.Error.RefLoop | git.Error.BadRevSpec | git.Error.PathNotFound | git.Error.UnsupportedFormat | git.Error.Index { .. } | std.sys.IoError { .. } => .None }
+    if store_opt is .Some(store0) {
+        let store = store0
+        let head_opt: Option<git.Oid> = try { git.refs.resolve_head(repo)? } catch { git.Error.NotARepo | git.Error.BadGitFile | git.Error.InvalidOid | git.Error.ObjectNotFound | git.Error.AmbiguousPrefix | git.Error.BadObject { .. } | git.Error.BadPack { .. } | git.Error.BadPackIndex { .. } | git.Error.BadDelta { .. } | git.Error.DeltaDepthExceeded | git.Error.DeltaCycle | git.Error.ObjectTooLarge { .. } | git.Error.ChecksumMismatch | git.Error.DecompressFailed | git.Error.RefNotFound | git.Error.BadRef | git.Error.RefLoop | git.Error.BadRevSpec | git.Error.PathNotFound | git.Error.UnsupportedFormat | git.Error.Index { .. } | std.sys.IoError { .. } => .None }
+        if head_opt is .Some(head) {
+            let walk = git.rev.Walk.new(git.rev.WalkOptions {})
+            walk.push(head)
+            let commits = walk.walk(mut store) catch { git.Error.NotARepo | git.Error.BadGitFile | git.Error.InvalidOid | git.Error.ObjectNotFound | git.Error.AmbiguousPrefix | git.Error.BadObject { .. } | git.Error.BadPack { .. } | git.Error.BadPackIndex { .. } | git.Error.BadDelta { .. } | git.Error.DeltaDepthExceeded | git.Error.DeltaCycle | git.Error.ObjectTooLarge { .. } | git.Error.ChecksumMismatch | git.Error.DecompressFailed | git.Error.RefNotFound | git.Error.BadRef | git.Error.RefLoop | git.Error.BadRevSpec | git.Error.PathNotFound | git.Error.UnsupportedFormat | git.Error.Index { .. } | std.sys.IoError { .. } => [] }
+            let tree_by_oid: Map<str, git.Oid> = Map.new()
+            for e in commits {
+                let _ = tree_by_oid.insert(e.oid.to_hex(), e.commit.tree)
+            }
+            let wanted: Set<str> = Set.new()
+            for p in paths.clone() {
+                if audit_is_file(p) { let _ = wanted.insert(p.clone()) }
+            }
+            let done: Set<str> = Set.new()
+            for e in commits {
+                if done.len() >= wanted.len() { break }
+                let commit = e.commit
+                let changed: Vec<git.diff.FileDiff> = []
+                if commit.parents.is_empty() {
+                    changed = git.diff.diff_trees(mut store, .None, .Some(commit.tree), git.diff.TreeDiffOptions.default()) catch { git.Error.NotARepo | git.Error.BadGitFile | git.Error.InvalidOid | git.Error.ObjectNotFound | git.Error.AmbiguousPrefix | git.Error.BadObject { .. } | git.Error.BadPack { .. } | git.Error.BadPackIndex { .. } | git.Error.BadDelta { .. } | git.Error.DeltaDepthExceeded | git.Error.DeltaCycle | git.Error.ObjectTooLarge { .. } | git.Error.ChecksumMismatch | git.Error.DecompressFailed | git.Error.RefNotFound | git.Error.BadRef | git.Error.RefLoop | git.Error.BadRevSpec | git.Error.PathNotFound | git.Error.UnsupportedFormat | git.Error.Index { .. } | std.sys.IoError { .. } => [] }
+                } else {
+                    let p0_tree = dip_git_tree(mut store, tree_by_oid, commit.parents[0])
+                    if p0_tree is .Some(pt) {
+                        changed = git.diff.diff_trees(mut store, .Some(pt), .Some(commit.tree), git.diff.TreeDiffOptions.default()) catch { git.Error.NotARepo | git.Error.BadGitFile | git.Error.InvalidOid | git.Error.ObjectNotFound | git.Error.AmbiguousPrefix | git.Error.BadObject { .. } | git.Error.BadPack { .. } | git.Error.BadPackIndex { .. } | git.Error.BadDelta { .. } | git.Error.DeltaDepthExceeded | git.Error.DeltaCycle | git.Error.ObjectTooLarge { .. } | git.Error.ChecksumMismatch | git.Error.DecompressFailed | git.Error.RefNotFound | git.Error.BadRef | git.Error.RefLoop | git.Error.BadRevSpec | git.Error.PathNotFound | git.Error.UnsupportedFormat | git.Error.Index { .. } | std.sys.IoError { .. } => [] }
+                    }
+                    if commit.parents.len() > 1 {
+                        let filtered: Vec<git.diff.FileDiff> = []
+                        for fd in changed {
+                            let same = false
+                            for pi in 1..commit.parents.len() {
+                                let pt2 = dip_git_tree(mut store, tree_by_oid, commit.parents[pi])
+                                if pt2 is .Some(t2) {
+                                    let o1 = dip_git_path_oid(mut store, commit.tree, fd.path)
+                                    let o2 = dip_git_path_oid(mut store, t2, fd.path)
+                                    if o1 == o2 { same = true }
+                                }
+                            }
+                            if !same { filtered.push(fd.clone()) }
+                        }
+                        changed = filtered
+                    }
+                }
+                let ts = commit.committer.timestamp
+                let tz = commit.committer.tz_offset_min
+                let date = dip_git_date(ts, tz)
+                for fd in changed {
+                    let full = "$root/${fd.path}"
+                    if wanted.contains(full) && !done.contains(full) {
+                        let _ = times.insert(full.clone(), ts)
+                        let _ = dates.insert(full.clone(), date.clone())
+                        let _ = done.insert(full)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn dip_git_compute(root: str, paths: Vec<str>) -> (str, Map<str, i64>, Map<str, str>) needs { std.sys.Fs } {
+    let times: Map<str, i64> = Map.new()
+    let dates: Map<str, str> = Map.new()
+    let history = "unavailable"
+    let repo_opt: Option<git.Repo> = try { .Some(git.open(root)?) } catch { git.Error.NotARepo | git.Error.BadGitFile | git.Error.InvalidOid | git.Error.ObjectNotFound | git.Error.AmbiguousPrefix | git.Error.BadObject { .. } | git.Error.BadPack { .. } | git.Error.BadPackIndex { .. } | git.Error.BadDelta { .. } | git.Error.DeltaDepthExceeded | git.Error.DeltaCycle | git.Error.ObjectTooLarge { .. } | git.Error.ChecksumMismatch | git.Error.DecompressFailed | git.Error.RefNotFound | git.Error.BadRef | git.Error.RefLoop | git.Error.BadRevSpec | git.Error.PathNotFound | git.Error.UnsupportedFormat | git.Error.Index { .. } | std.sys.IoError { .. } => .None }
+    if repo_opt is .Some(repo0) {
+        let repo = repo0
+        let root_c = docs_canonical(root)
+        let repo_c = docs_canonical(repo.root)
+        if root_c is .Some(rc) && repo_c is .Some(rr) && rc == rr && !repo.bare {
+            let shallow = audit_exists("${repo.common_dir}/shallow")
+            if shallow {
+                history = "shallow"
+            } else {
+                history = "complete"
+                dip_git_fill(root, repo, paths.clone(), mut times, mut dates)
+            }
+        }
+    }
+    for p in paths {
+        if !dates.contains(p) {
+            if !audit_is_file(p) {
+                let _ = dates.insert(p.clone(), "Missing")
+            } else {
+                let _ = dates.insert(p.clone(), "unknown")
+            }
+        }
+    }
+    (history, times, dates)
+}
+
+priv fn dip_git_staleness(c: DipCtx, target: str, source: str) -> str {
+    if !c.git_times.contains(target) || !c.git_times.contains(source) { return "unknown" }
+    let t = c.git_times.get(target) ?? 0i64
+    let s = c.git_times.get(source) ?? 0i64
+    if t > s { "stale" } else { "current" }
+}
+
+priv fn dip_collect_git(mut c: DipCtx) -> () needs { std.sys.Fs } {
+    let paths: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for k in c.expected_docs.keys_view() {
+        let doc_path = k.clone()
+        let target_file = c.expected_docs.get(doc_path) ?? ""
+        let target_full = "${c.root}/$target_file"
+        if seen.insert(target_full.clone()) { paths.push(target_full) }
+        if seen.insert(doc_path.clone()) { paths.push(doc_path.clone()) }
+        let origin = docs_base_no_ext(target_file)
+        let sidecar = c.soul_targets.get(origin) ?? ""
+        if sidecar != "" && seen.insert(sidecar.clone()) { paths.push(sidecar) }
+    }
+    for doc in c.authored_guides.clone() {
+        if seen.insert(doc.clone()) { paths.push(doc.clone()) }
+    }
+    for doc in c.unowned.clone() {
+        if seen.insert(doc.clone()) { paths.push(doc.clone()) }
+    }
+    let (history, times, dates) = dip_git_compute(c.root, paths)
+    c.git_history = history
+    c.git_times = times
+    c.git_dates = dates
+}
+
+priv fn dip_build_matrix(mut c: DipCtx) -> () needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    dip_log(mut c, "INFO", "Generating DIP Matrix at ${c.matrix_file}...")?
+    let date_part = if c.date_str.contains("T") {
+        let pos = c.date_str.find_from("T", 0) catch { std.NotFound { .. } => c.date_str.len() }
+        c.date_str[0..pos].clone()
+    } else { c.date_str.clone() }
+    let guides: Vec<str> = []
+    for g in c.authored_guides.clone() { guides.push(g.clone()) }
+    guides.sort()
+    for doc in guides {
+        let raw = docs_read_text(doc)?
+        let reviewed = docs_frontmatter_field(raw, "reviewed")
+        let todo_count = dip_count_todo_lines(doc)
+        let doc_date = c.git_dates.get(doc) ?? "unknown"
+        let guide_state = "Needs review"
+        if dip_is_iso_date(reviewed) && !dip_str_gt(reviewed, date_part) && (doc_date == "unknown" || !dip_str_gt(doc_date, reviewed)) {
+            guide_state = "Reviewed"
+        }
+        if todo_count != 0 { guide_state = "Incomplete" }
+        c.placeholder_count += todo_count
+        if todo_count != 0 { c.placeholder_pages += 1 }
+        let rel_guide = if doc.starts_with("${c.content}/") { doc[c.content.len() + 1..doc.len()].clone() } else { doc.clone() }
+        let reviewed_display = if reviewed != "" { reviewed.clone() } else { "Not recorded" }
+        c.guide_rows.push("| [$rel_guide](../$rel_guide) | $reviewed_display | $guide_state | $todo_count |")
+        c.guide_paths.push(docs_strip_root(c.root, doc))
+        c.guide_states.push(guide_state)
+        c.guide_dates.push(reviewed)
+        c.guide_placeholders.push("$todo_count")
+    }
+    let doc_paths: Vec<str> = []
+    for k in c.expected_docs.keys_view() { doc_paths.push(k.clone()) }
+    doc_paths.sort()
+    for doc_path in doc_paths {
+        let target_file = c.expected_docs.get(doc_path) ?? ""
+        let status = "Missing"
+        let base_stat = "Missing"
+        let code_date = c.git_dates.get("${c.root}/$target_file") ?? "unknown"
+        let doc_date = c.git_dates.get(doc_path) ?? "unknown"
+        let doc_stale = dip_git_staleness(c, "${c.root}/$target_file", doc_path)
+        let origin = docs_base_no_ext(target_file)
+        let sidecar = c.soul_targets.get(origin) ?? ""
+        let soul_date = "Missing"
+        let soul_stale = "unknown"
+        let coverage = "missing"
+        if sidecar != "" {
+            coverage = "present"
+            soul_date = c.git_dates.get(sidecar) ?? "unknown"
+            soul_stale = dip_git_staleness(c, "${c.root}/$target_file", sidecar)
+        }
+        let stale = "current"
+        if doc_stale == "unknown" || soul_stale == "unknown" {
+            stale = "unknown"
+        } else if doc_stale == "stale" || soul_stale == "stale" {
+            stale = "stale"
+        }
+        let command = target_file.ends_with(".sh")
+        let todo_count: u64 = 0
+        let reason = c.exempt.get(target_file) ?? ""
+        let gaps: u64 = 0
+        let sections_text = ""
+        let sections_json = ""
+        if reason != "" {
+            status = "Exempt"
+            base_stat = "Exempt"
+            coverage = "exempt"
+            stale = "exempt"
+            doc_stale = "exempt"
+            soul_stale = "exempt"
+            let (_st, g, txt, js) = dip_collect_sections(doc_path, command, "exempt")?
+            gaps = g
+            sections_text = txt
+            sections_json = js
+        } else {
+            let (_st, g, txt, js) = dip_collect_sections(doc_path, command, "")?
+            gaps = g
+            sections_text = txt
+            sections_json = js
+            if audit_is_file(doc_path) {
+                todo_count = dip_count_todo_lines(doc_path)
+                let raw = docs_read_text(doc_path)?
+                let status_field = lower(docs_frontmatter_field(raw, "status"))
+                if todo_count > 0 || gaps > 0 || status_field == "stub" {
+                    status = "Stub"
+                    base_stat = "Stub"
+                } else if status_field == "missing" {
+                    status = "Missing"
+                    base_stat = "Missing"
+                } else if stale == "stale" {
+                    status = "Stale"
+                    base_stat = "Stale"
+                } else {
+                    status = "OK"
+                    base_stat = "OK"
+                }
+            }
+            c.placeholder_count += todo_count
+            if todo_count != 0 { c.placeholder_pages += 1 }
+            if doc_stale == "stale" { c.stale_docs += 1 }
+            if soul_stale == "stale" { c.stale_sidecars += 1 }
+            if stale == "stale" { c.stale_known += 1 }
+            if stale == "unknown" { c.stale_unknown += 1 }
+        }
+        if coverage == "present" { c.cov_present += 1 }
+        else if coverage == "missing" { c.cov_missing += 1 }
+        else if coverage == "exempt" { c.cov_exempt += 1 }
+        if base_stat == "OK" { c.stat_ok += 1 }
+        else if base_stat == "Stub" { c.stat_stub += 1 }
+        else if base_stat == "Missing" { c.stat_missing += 1 }
+        else if base_stat == "Stale" { c.stat_stale += 1 }
+        else if base_stat == "Exempt" { c.stat_exempt += 1 }
+        let rel_doc = if doc_path.starts_with("${c.docs}/") { doc_path[c.docs.len() + 1..doc_path.len()].clone() } else { doc_path.clone() }
+        let doc_ref = if base_stat == "Missing" || base_stat == "Exempt" { "`$rel_doc`" } else { "[$rel_doc]($rel_doc)" }
+        c.matrix_rows.push("| `$target_file` | $doc_ref | $code_date | $doc_date | $status | $todo_count | $sections_text | $coverage | doc: $doc_stale; sidecar: $soul_stale |")
+        c.j_targets.push(target_file.clone())
+        c.j_docs.push(rel_doc)
+        c.j_code_dates.push(code_date)
+        c.j_doc_dates.push(doc_date)
+        c.j_statuses.push(status)
+        c.j_sections.push(sections_json)
+        c.j_placeholders.push("$todo_count")
+        c.j_sidecars.push(if sidecar != "" { docs_strip_root(c.root, sidecar) } else { "" })
+        c.j_coverage.push(coverage)
+        c.j_stale.push(stale)
+        c.j_doc_stale.push(doc_stale)
+        c.j_soul_stale.push(soul_stale)
+        c.j_soul_dates.push(soul_date)
+        c.j_reasons.push(reason)
+    }
+    let unowned_sorted: Vec<str> = []
+    for u in c.unowned.clone() { unowned_sorted.push(u.clone()) }
+    unowned_sorted.sort()
+    let unowned_unique: Vec<str> = []
+    for u in unowned_sorted {
+        if unowned_unique.len() == 0 || unowned_unique[unowned_unique.len() - 1] != u {
+            unowned_unique.push(u.clone())
+        }
+    }
+    for doc_path in unowned_unique {
+        let rel_doc = if doc_path.starts_with("${c.docs}/") {
+            doc_path[c.docs.len() + 1..doc_path.len()].clone()
+        } else if doc_path.starts_with("${c.content}/") {
+            "../${doc_path[c.content.len() + 1..doc_path.len()].clone()}"
+        } else {
+            "../$doc_path"
+        }
+        let doc_date = c.git_dates.get(doc_path) ?? "unknown"
+        let todo_count = dip_count_todo_lines(doc_path)
+        c.placeholder_count += todo_count
+        if todo_count != 0 { c.placeholder_pages += 1 }
+        c.stat_unowned += 1
+        c.matrix_rows.push("| `Unknown` | [$rel_doc]($rel_doc) | Missing | $doc_date | Unowned | $todo_count | Not a core reference | Not applicable | unknown |")
+        c.j_targets.push("Unknown")
+        c.j_docs.push(rel_doc)
+        c.j_code_dates.push("Missing")
+        c.j_doc_dates.push(doc_date)
+        c.j_statuses.push("Unowned")
+        c.j_sections.push("{}")
+        c.j_placeholders.push("$todo_count")
+        c.j_sidecars.push("")
+        c.j_coverage.push("not_applicable")
+        c.j_stale.push("unknown")
+        c.j_doc_stale.push("unknown")
+        c.j_soul_stale.push("unknown")
+        c.j_soul_dates.push("Missing")
+        c.j_reasons.push("")
+    }
+}
+
+priv fn dip_json_array_strings(items: Vec<str>) -> str {
+    if items.is_empty() { return "[]" }
+    let out = "[\n"
+    for i in 0..items.len() {
+        out.push("  ")
+        out.push(docs_json_string(items[i]))
+        if i + 1 < items.len() { out.push(",") }
+        out.push("\n")
+    }
+    out.push("]")
+    out
+}
+
+priv fn dip_json_guides(c: DipCtx) -> str {
+    if c.guide_paths.is_empty() { return "[]" }
+    let out = "[\n"
+    for i in 0..c.guide_paths.len() {
+        out.push("  {\n")
+        out.push("    \"doc\": ${docs_json_string(c.guide_paths[i])},\n")
+        out.push("    \"status\": ${docs_json_string(c.guide_states[i])},\n")
+        out.push("    \"reviewed\": ${docs_json_string(c.guide_dates[i])},\n")
+        out.push("    \"placeholder_count\": ${c.guide_placeholders[i]}\n")
+        out.push("  }")
+        if i + 1 < c.guide_paths.len() { out.push(",") }
+        out.push("\n")
+    }
+    out.push("]")
+    out
+}
+
+priv fn dip_json_collisions(c: DipCtx) -> str {
+    if c.collisions.is_empty() { return "[]" }
+    let keys: Vec<str> = []
+    for col in c.collisions {
+        keys.push("${col.0}|${col.1}|${col.2}")
+    }
+    keys.sort()
+    let out = "[\n"
+    for i in 0..keys.len() {
+        let parts = keys[i].split("|")
+        let doc = if parts.len() > 0 { parts[0].clone() } else { "" }
+        let a = if parts.len() > 1 { parts[1].clone() } else { "" }
+        let b = if parts.len() > 2 { parts[2].clone() } else { "" }
+        out.push("  {\n")
+        out.push("    \"doc\": ${docs_json_string(doc)},\n")
+        out.push("    \"claims\": [\n")
+        out.push("      ${docs_json_string(a)},\n")
+        out.push("      ${docs_json_string(b)}\n")
+        out.push("    ]\n")
+        out.push("  }")
+        if i + 1 < keys.len() { out.push(",") }
+        out.push("\n")
+    }
+    out.push("]")
+    out
+}
+
+priv fn dip_json_rows(c: DipCtx) -> str {
+    if c.j_targets.is_empty() { return "[]" }
+    let out = "[\n"
+    for i in 0..c.j_targets.len() {
+        out.push("  {\n")
+        out.push("    \"target_file\": ${docs_json_string(c.j_targets[i])},\n")
+        out.push("    \"doc\": ${docs_json_string(c.j_docs[i])},\n")
+        out.push("    \"last_code_edit\": ${docs_json_string(c.j_code_dates[i])},\n")
+        out.push("    \"last_doc_edit\": ${docs_json_string(c.j_doc_dates[i])},\n")
+        out.push("    \"status\": ${docs_json_string(c.j_statuses[i])},\n")
+        let sections = c.j_sections[i]
+        if sections == "{}" {
+            out.push("    \"sections\": {},\n")
+        } else {
+            out.push("    \"sections\": {\n")
+            let states = dip_parse_sections_json(sections)
+            for k in 0..states.len() {
+                let st = states[k]
+                out.push("      \"${st.key}\": {\n")
+                out.push("        \"state\": \"${st.state}\",\n")
+                out.push("        \"placeholders\": ${st.placeholders}\n")
+                out.push("      }")
+                if k + 1 < states.len() { out.push(",") }
+                out.push("\n")
+            }
+            out.push("    },\n")
+        }
+        out.push("    \"placeholder_count\": ${c.j_placeholders[i]},\n")
+        out.push("    \"sidecar\": {\n")
+        if c.j_sidecars[i] == "" {
+            out.push("      \"path\": null,\n")
+        } else {
+            out.push("      \"path\": ${docs_json_string(c.j_sidecars[i])},\n")
+        }
+        out.push("      \"state\": ${docs_json_string(c.j_coverage[i])},\n")
+        out.push("      \"last_edit\": ${docs_json_string(c.j_soul_dates[i])},\n")
+        out.push("      \"stale\": ${docs_json_string(c.j_soul_stale[i])}\n")
+        out.push("    },\n")
+        let stale_val = if c.j_stale[i] == "stale" { "true" }
+            else if c.j_stale[i] == "current" { "false" }
+            else { docs_json_string(c.j_stale[i]) }
+        out.push("    \"stale\": $stale_val,\n")
+        out.push("    \"staleness\": {\n")
+        out.push("      \"doc\": ${docs_json_string(c.j_doc_stale[i])},\n")
+        out.push("      \"sidecar\": ${docs_json_string(c.j_soul_stale[i])}\n")
+        out.push("    },\n")
+        out.push("    \"exemption_reason\": ${docs_json_string(c.j_reasons[i])}\n")
+        out.push("  }")
+        if i + 1 < c.j_targets.len() { out.push(",") }
+        out.push("\n")
+    }
+    out.push("]")
+    out
+}
+
+priv fn dip_parse_sections_json(s: str) -> Vec<SectionState> {
+    let out: Vec<SectionState> = []
+    let i: u64 = 1
+    while i < s.len() {
+        let key_start = s.find_from("\"", i) catch { std.NotFound { .. } => break }
+        let key_end = s.find_from("\"", key_start + 1) catch { std.NotFound { .. } => break }
+        let key = s[key_start + 1..key_end].clone()
+        let state_marker = s.find_from("\"state\":\"", key_end) catch { std.NotFound { .. } => break }
+        let state_start = state_marker + 9
+        let state_end = s.find_from("\"", state_start) catch { std.NotFound { .. } => break }
+        let state = s[state_start..state_end].clone()
+        let ph_marker = s.find_from("\"placeholders\":", state_end) catch { std.NotFound { .. } => break }
+        let ph_start = ph_marker + 15
+        let ph_end = ph_start
+        while ph_end < s.len() && s.byte(ph_end) >= '0' && s.byte(ph_end) <= '9' { ph_end += 1 }
+        let ph_text = s[ph_start..ph_end].clone()
+        let ph = std.num.parse_u64(ph_text) catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
+        out.push(SectionState { key: key, state: state, placeholders: ph })
+        let close = s.find_from("}", ph_end) catch { std.NotFound { .. } => break }
+        i = close + 1
+    }
+    out
+}
+
+priv fn dip_json_envelope(c: DipCtx) -> str {
+    let stale_state = if c.git_history != "complete" || c.stale_unknown > 0 { "unknown" } else { "known" }
+    let matrix_rel = docs_strip_root(c.root, c.matrix_file)
+    let out = "{\n"
+    out.push("  \"schema\": \"rotkeeper.dip-matrix.v1\",\n")
+    out.push("  \"generated_at\": \"${c.date_str}\",\n")
+    out.push("  \"matrix_file\": ${docs_json_string(matrix_rel)},\n")
+    out.push("  \"totals\": {\"ok\": ${c.stat_ok}, \"stub\": ${c.stat_stub}, \"missing\": ${c.stat_missing}, \"stale\": ${c.stat_stale}, \"unowned\": ${c.stat_unowned}, \"rows\": ${c.matrix_rows.len()}, \"exempt\": ${c.stat_exempt}, \"placeholders\": ${c.placeholder_count}, \"placeholder_pages\": ${c.placeholder_pages}},\n")
+    out.push("  \"sidecar_coverage\": {\"present\": ${c.cov_present}, \"missing\": ${c.cov_missing}, \"exempt\": ${c.cov_exempt}, \"orphaned\": ${c.orphans.len()}},\n")
+    out.push("  \"orphaned_sidecars\": ${dip_json_array_strings(c.orphans.clone())},\n")
+    out.push("  \"staleness\": {\"state\": \"$stale_state\", \"git_history\": \"${c.git_history}\", \"stale\": ${c.stale_known}, \"unknown\": ${c.stale_unknown}, \"docs\": ${c.stale_docs}, \"sidecars\": ${c.stale_sidecars}},\n")
+    out.push("  \"rows\": ${dip_json_rows(c)},\n")
+    out.push("  \"authored_guides\": ${dip_json_guides(c)},\n")
+    out.push("  \"ownership_collisions\": ${dip_json_collisions(c)},\n")
+    out.push("  \"obsolete_moved\": ${dip_json_array_strings(c.obsolete_moved.clone())},\n")
+    let da = if c.degraded_autopsy { "true" } else { "false" }
+    let df = if c.degraded_fsbook { "true" } else { "false" }
+    let dh = if c.degraded_help { "true" } else { "false" }
+    out.push("  \"degraded\": {\"autopsy_report\": $da, \"fsbook_catalog\": $df, \"help_input\": $dh}\n")
+    out.push("}\n")
+    out
+}
+
+priv fn dip_publish_matrix(mut c: DipCtx) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    if c.dry {
+        dip_log(mut c, "DRY-RUN", "Would generate DIP matrix at ${c.matrix_file} (${c.matrix_rows.len()} rows)")?
+        return
+    }
+    let stale_state = if c.git_history != "complete" || c.stale_unknown > 0 { "unknown" } else { "known" }
+    let totals_line = "**Totals:** OK: ${c.stat_ok} | Stub: ${c.stat_stub} | Missing: ${c.stat_missing} | Stale rows: ${c.stat_stale} | Unowned: ${c.stat_unowned} | Exempt: ${c.stat_exempt} | Rows: ${c.matrix_rows.len()}"
+    let coverage_line = "**Sidecar coverage (targets):** present: ${c.cov_present} | missing: ${c.cov_missing} | exempt: ${c.cov_exempt} | orphaned sidecars: ${c.orphans.len()}"
+    let staleness_line = "**Staleness:** $stale_state | known stale targets: ${c.stale_known} | unknown targets: ${c.stale_unknown} | stale docs: ${c.stale_docs} | stale sidecars: ${c.stale_sidecars}"
+    let text = "---\ntitle: \"Document Improvement Project (DIP) Matrix\"\ndate: \"${c.date_str}\"\ntemplate: \"rotkeeper-doc.html\"\n---\n\n# Document Improvement Project Matrix\n\nThis page tracks the documentation status of core project files.\n\nOK requires populated sections and no prose placeholders, including Notes.\nFenced examples, YAML frontmatter, and HTML comments are excluded from placeholder counts.\nDates are last git commit dates, not checkout times. Staleness is unknown in shallow\nrepositories or without path history. Stale row totals count only known Stale statuses;\nincomplete pages remain Stub even when their sources are stale.\nSidecar coverage counts targets; orphaned sidecars have no DIP, glue-directory, or render-page consumer.\n\n| Target File | Doc Page | Last Code Edit | Last Doc Edit | Status | Placeholders | Sections | Sidecar | Staleness |\n|-------------|----------|----------------|---------------|--------|--------------|----------|---------|-----------|\n"
+    for row in c.matrix_rows.clone() {
+        text.push(row)
+        text.push("\n")
+    }
+    text.push("\n")
+    text.push(totals_line)
+    text.push("\n\n")
+    text.push("**Placeholders:** ${c.placeholder_count} lines in ${c.placeholder_pages} pages.")
+    text.push("\n\n")
+    text.push(coverage_line)
+    text.push("\n\n")
+    text.push(staleness_line)
+    if c.guide_rows.len() > 0 {
+        text.push("\n\n## Authored task guides\n\n")
+        text.push("These pages declare `doc_type: guide`, have no core `target_file`, and are maintained by authors, not stitched as command references. Review dates and prose placeholders remain visible; declaration alone does not mean completion.\n\n")
+        text.push("| Guide | Reviewed | Status | Placeholders |\n| --- | --- | --- | --- |\n")
+        for row in c.guide_rows.clone() {
+            text.push(row)
+            text.push("\n")
+        }
+    }
+    if c.exempt.len() > 0 {
+        text.push("\n## Target exemptions\n\n")
+        let keys: Vec<str> = []
+        for k in c.exempt.keys_view() { keys.push(k.clone()) }
+        keys.sort()
+        for k in keys {
+            text.push("- `$k`: ${c.exempt.get(k) ?? ""}\n")
+        }
+    }
+    if c.orphans.len() > 0 {
+        text.push("\n## Orphaned sidecars\n\n")
+        for o in c.orphans.clone() {
+            text.push("- `$o`\n")
+        }
+        if c.degraded_fsbook { text.push("Core inventory is incomplete; these orphan findings are provisional.\n") }
+    }
+    if c.collisions.len() > 0 {
+        text.push("\n## Ownership collisions\n\n")
+        for col in c.collisions.clone() {
+            text.push("- `${col.0}`: `${col.1}` vs `${col.2}`\n")
+        }
+    }
+    if c.degraded_autopsy || c.degraded_fsbook || c.degraded_help {
+        text.push("\n## Degraded inputs\n\n")
+        if c.degraded_autopsy { text.push("- Autopsy report missing — artifact excludes incomplete.\n") }
+        if c.degraded_fsbook { text.push("- FSBook catalog missing — core inventory incomplete; obsolete moves skipped.\n") }
+        if c.degraded_help { text.push("- Help input missing (bones/reports/autopsy-help.md); command references read static help directly from scripts.\n") }
+    }
+    if audit_is_file(c.matrix_file) {
+        let old = docs_read_text(c.matrix_file)?
+        let old_norm = dip_strip_date_lines(old)
+        let new_norm = dip_strip_date_lines(text)
+        if old_norm == new_norm {
+            dip_log(mut c, "INFO", "DIP matrix unchanged (content identical); preserving existing file.")?
+            return
+        }
+    }
+    docs_write_atomic(c.matrix_file, text)?
+    dip_log(mut c, "INFO", "DIP audit complete. See ${c.matrix_file} for details.")?
+}
+
+priv fn dip_strip_date_lines(text: str) -> str {
+    let out: Vec<str> = []
+    for line in docs_split_lines(text) {
+        if !line.starts_with("date: ") { out.push(line.clone()) }
+    }
+    dip_join_lines(out)
+}
+
+priv fn dip_command(s: Site, args: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let dry = false
+    let quiet = true
+    let json_mode = false
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--json" { json_mode = true }
+        else if a == "--dry-run" { dry = true }
+        else if a == "--verbose" { quiet = false }
+        else if a == "--quiet" { quiet = true }
+        else if a == "--debug" { quiet = false }
+        else if a == "--help" || a == "-h" || a == "--version" || a == "-v" {
+        }
+        i += 1
+    }
+    if dry { quiet = false }
+    let show_logs = !quiet
+    let root = s.root
+    let content = "$root/${s.dirs.content}"
+    let assets = "$root/${s.dirs.assets}"
+    let docs = "$content/docs"
+    let help = "$content/help"
+    let meta = "$root/bones/meta"
+    let report = "$root/bones/reports"
+    let book_report = "$root/bones/book-reports"
+    let config = "$root/bones/config"
+    let tmp = "$root/bones/tmp"
+    let output = "$root/${s.dirs.output}"
+    let archive = "$root/bones/archive"
+    let script_dir = "$root/bones/scripts"
+    let content_parent = docs_dirname(content)
+    let obsolete_dir = "$content_parent/obsolete/docs"
+    let matrix_file = "$docs/dip-matrix.md"
+    let date_str = docs_clock_utc_iso()?
+    let degraded_help = !audit_is_file("$report/autopsy-help.md")
+    let c = DipCtx {
+        root: root.clone(), content: content, assets: assets, docs: docs, help: help, meta: meta, report: report,
+        book_report: book_report, config: config, tmp: tmp, output: output, archive: archive,
+        script_dir: script_dir, obsolete_dir: obsolete_dir, matrix_file: matrix_file, date_str: date_str,
+        version: s.version.clone(), dry: dry, show_logs: show_logs, json_mode: json_mode,
+        degraded_autopsy: false, degraded_fsbook: false, degraded_help: degraded_help,
+        git_history: "unavailable", out: "", code: 0,
+        excludes: Set.new(), whitelist: Set.new(), exempt: Map.new(), blessed: [],
+        core_files: [], core_set: Set.new(), expected_docs: Map.new(), collisions: [],
+        soul_targets: Map.new(), existing_docs: [], unowned: [], obsolete_moved: [], authored_guides: [],
+        git_times: Map.new(), git_dates: Map.new(),
+        stat_ok: 0, stat_stub: 0, stat_missing: 0, stat_stale: 0, stat_unowned: 0, stat_exempt: 0,
+        cov_present: 0, cov_missing: 0, cov_exempt: 0, placeholder_count: 0, placeholder_pages: 0,
+        stale_known: 0, stale_unknown: 0, stale_docs: 0, stale_sidecars: 0,
+        matrix_rows: [], j_targets: [], j_docs: [], j_code_dates: [], j_doc_dates: [], j_statuses: [],
+        j_sections: [], j_placeholders: [], j_sidecars: [], j_coverage: [], j_stale: [], j_doc_stale: [],
+        j_soul_stale: [], j_soul_dates: [], j_reasons: [],
+        guide_rows: [], guide_paths: [], guide_states: [], guide_dates: [], guide_placeholders: [],
+        orphans: [],
+    }
+    dip_load_whitelist(mut c)?
+    dip_log(mut c, "INFO", "Starting Document Improvement Project audit...")?
+    dip_load_excludes(mut c)?
+    dip_load_fsbook(mut c, s)?
+    dip_build_ownership(mut c)?
+    dip_index_souls(mut c)?
+    dip_handle_obsolete(mut c)?
+    dip_prepass(mut c)?
+    dip_stub_missing(mut c)?
+    dip_generate_refs(mut c)?
+    dip_refresh_command_index(mut c)?
+    dip_sidecar_coverage(mut c)
+    dip_collect_git(mut c)
+    dip_build_matrix(mut c)?
+    if json_mode {
+        let js = dip_json_envelope(c)
+        c.out.push(js)
+    }
+    dip_publish_matrix(mut c)?
+    let stale_state = if c.git_history != "complete" || c.stale_unknown > 0 { "unknown" } else { "known" }
+    let summary = "DIP finished. OK=${c.stat_ok} Stub=${c.stat_stub} Missing=${c.stat_missing} Stale=$stale_state (known=${c.stale_known} unknown=${c.stale_unknown}) Unowned=${c.stat_unowned} Exempt=${c.stat_exempt} Placeholders=${c.placeholder_count} Sidecars=${c.cov_present}/${c.cov_missing} Orphans=${c.orphans.len()} Collisions=${c.collisions.len()} ObsoleteActions=${c.obsolete_moved.len()}"
+    if show_logs {
+        dip_log(mut c, "INFO", summary)?
+    }
+    c.out.push(summary)
+    c.out.push("\n")
+    Outcome { text: move c.out, code: c.code }
+}

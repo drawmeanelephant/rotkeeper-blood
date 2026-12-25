@@ -1,0 +1,40 @@
+rotkeeper-blood book — Aggregate documentation into bound book reports (v0.10.0)
+
+Usage:
+  rotkeeper-blood book <mode> [options]
+
+Description:
+  Binds retrieval artifacts under bones/book-reports/: filesystem
+  catalogs for DIP discovery, documentation/script/config books, and
+  content metadata. Outputs are generated retrieval aids, not policy.
+  With no mode selected, runs all modes.
+
+Modes:
+  --fsbook          Filesystem catalog consumed by DIP for core-file discovery
+  --docbook         Bind documentation pages
+  --docbook-clean   Bind documentation pages, cleaning stale targets
+  --scriptbook-full Bind active scripts
+  --configbook      Bind configuration and templates
+  --contentbook     Bind content pages
+  --contentmeta     Emit content metadata
+  --collapse        Collapse a book or content tree
+  --all             Run all modes in sequence
+  --force-bind      Allow larger than safe default bind
+
+Options:
+  --strip-frontmatter Strip frontmatter from applicable book bodies
+  --config FILE  Set the optional config argument
+  --dry-run      Preview the bind without writing
+  --verbose      Detailed output
+  --help, -h     Show help
+  --version, -v  Show version and quit
+
+Examples:
+  rotkeeper-blood book --fsbook                          # Filesystem catalog for DIP
+  rotkeeper-blood book --docbook-clean --strip-frontmatter
+  rotkeeper-blood book --configbook --dry-run            # Preview config bind
+
+Exit codes:
+  0         Success
+  1         Bind failure or size safeguard refusal
+  3         Write-boundary violation

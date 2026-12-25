@@ -1,0 +1,428 @@
+namespace rk
+
+priv struct BookCtx {
+    priv root: str,
+    priv content: str,
+    priv themes: str,
+    priv output: str,
+    priv suffix: str,
+    priv dry: bool,
+    priv strip: bool,
+    priv force: bool,
+    priv show_logs: bool,
+    priv out: str,
+    priv code: u8,
+}
+
+priv fn book_log(mut c: BookCtx, level: str, msg: str) -> () needs { std.sys.Clock } fails { std.sys.IoError } {
+    if c.show_logs {
+        let ts = docs_clock_log()?
+        c.out.push(docs_log_line(ts, level, msg))
+    }
+}
+
+priv fn book_warn(msg: str) -> () needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let ts = docs_clock_log()?
+    std.sys.Stdio.eprintln("[${ts}] [WARN] $msg")
+}
+
+priv fn book_validate(mut c: BookCtx, target: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let boundary = "${c.root}/bones/book-reports"
+    let .Some(canon) = docs_canonical(target) else {
+        std.sys.Stdio.eprintln("ERROR: Boundary violation: Attempted write outside authorized zones: $target")
+        c.code = 3
+        return false
+    }
+    let .Some(bcanon) = docs_canonical(boundary) else {
+        std.sys.Stdio.eprintln("ERROR: Boundary violation: Attempted write outside authorized zones: $target")
+        c.code = 3
+        return false
+    }
+    let mut_escape = false
+    for part in canon.split("/") {
+        if part == ".." { mut_escape = true }
+    }
+    if mut_escape || !canon.starts_with("$bcanon/") {
+        std.sys.Stdio.eprintln("ERROR: Boundary violation: Attempted write outside authorized zones: $target")
+        c.code = 3
+        return false
+    }
+    true
+}
+
+priv fn book_scripts(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let script_dir = "$root/bones/scripts"
+    let names: Vec<str> = []
+    let entries = std.sys.Fs.list(script_dir) catch { std.sys.IoError { .. } => return out }
+    for e in entries {
+        if e.kind == .File && e.name.starts_with("rc-") && e.name.ends_with(".sh") {
+            names.push(e.name.clone())
+        }
+    }
+    names = docs_sort(move names)
+    for name in names { out.push("bones/scripts/$name") }
+    if audit_is_file("$root/rotkeeper.sh") { out.push("rotkeeper.sh") }
+    out
+}
+
+priv fn book_size(root: str, content_rel: str) -> u64 needs { std.sys.Fs } {
+    let exts: Vec<str> = ["md", "textile", "cook"]
+    let seen: Set<str> = Set.new()
+    let total: u64 = 0
+    let docs_rel = "$content_rel/docs"
+    let groups: Vec<Vec<str>> = [
+        docs_find_ext(root, docs_rel, exts.clone()),
+        docs_find_ext(root, content_rel, exts),
+    ]
+    for group in groups {
+        for rel in group {
+            if seen.insert(rel.clone()) {
+                let full = "$root/$rel"
+                let st = std.sys.Fs.stat(full) catch { std.sys.IoError { .. } => continue }
+                total += st.len
+            }
+        }
+    }
+    total
+}
+
+priv fn book_run_scriptbook_full(mut c: BookCtx) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let out_path = "${c.root}/bones/book-reports/rotkeeper-scriptbook-full.md"
+    if !book_validate(mut c, out_path) { return }
+    let scripts = book_scripts(c.root)
+    if c.dry {
+        book_log(mut c, "DRY-RUN", "Would generate full scriptbook at $out_path")?
+        for rel in scripts {
+            c.out.push("  - $rel\n")
+        }
+        return
+    }
+    let date = docs_clock_date()?
+    let text = "---\ntitle: Rotkeeper Scriptbook Full\nsubtitle: All active rc-*.sh rituals dynamically discovered\ngenerated: $date\n---\n\n"
+    for rel in scripts {
+        let full = "${c.root}/$rel"
+        if !audit_is_file(full) { continue }
+        let body = docs_read_text(full)?
+        text.push("<!-- START $rel::${c.suffix} -->\n\n```bash\n")
+        text.push(body)
+        text.push("```\n<!-- END $rel::${c.suffix} -->\n\n")
+    }
+    docs_write_atomic(out_path, text)?
+    book_log(mut c, "INFO", "Full Scriptbook written to $out_path")?
+}
+
+priv fn book_run_docbook(mut c: BookCtx) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let out_path = "${c.root}/bones/book-reports/rotkeeper-docbook.md"
+    if !book_validate(mut c, out_path) { return }
+    if c.dry {
+        book_log(mut c, "DRY-RUN", "Would generate docbook at $out_path")?
+        return
+    }
+    let exts: Vec<str> = ["md", "textile", "cook"]
+    let files = docs_sort(docs_find_ext(c.root, "${c.content}/docs", exts))
+    let text = "---\ntitle: Rotkeeper Docbook\nsubtitle: All documentation sources with path markers\n---\n\n"
+    for rel in files {
+        let full = "${c.root}/$rel"
+        if !audit_is_file(full) { continue }
+        let raw = docs_read_text(full)?
+        let body = if c.strip { docs_strip_frontmatter(raw) } else { docs_awk_print(raw) }
+        text.push("<!-- START $rel::${c.suffix} -->\n\n")
+        text.push(body)
+        text.push("<!-- END $rel::${c.suffix} -->\n\n")
+    }
+    docs_write_atomic(out_path, text)?
+    book_log(mut c, "INFO", "Docbook written to $out_path")?
+}
+
+priv fn book_strip_ext_suffix(name: str) -> str {
+    let out = name.clone()
+    if out.ends_with(".md") { out = out[0..out.len() - 3].clone() }
+    if out.ends_with(".textile") { out = out[0..out.len() - 8].clone() }
+    if out.ends_with(".cook") { out = out[0..out.len() - 5].clone() }
+    out
+}
+
+priv fn book_run_docbook_clean(mut c: BookCtx) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let out_path = "${c.root}/bones/book-reports/rotkeeper-docbook-clean.md"
+    if !book_validate(mut c, out_path) { return }
+    if c.dry {
+        book_log(mut c, "DRY-RUN", "Would generate cleaned docbook at $out_path")?
+        return
+    }
+    let exts: Vec<str> = ["md", "textile", "cook"]
+    let files = docs_sort(docs_find_ext(c.root, "${c.content}/docs", exts))
+    let text = "---\ntitle: Home Content Cleaned\nsubtitle: Frontmatter-stripped, collapse-friendly version\n---\n\n"
+    for rel in files {
+        let full = "${c.root}/$rel"
+        if !audit_is_file(full) { continue }
+        let raw = docs_read_text(full)?
+        let mut_title = docs_frontmatter_field(raw, "title")
+        if mut_title == "" { mut_title = book_strip_ext_suffix(docs_basename(rel)) }
+        text.push(mut_title)
+        text.push("\n\n")
+        text.push(docs_strip_frontmatter(raw))
+        text.push("\n")
+    }
+    docs_write_atomic(out_path, text)?
+    book_log(mut c, "INFO", "Cleaned Docbook written to $out_path")?
+}
+
+priv fn book_run_configbook(mut c: BookCtx) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let out_path = "${c.root}/bones/book-reports/rotkeeper-configbook.md"
+    if !book_validate(mut c, out_path) { return }
+    if c.dry {
+        book_log(mut c, "DRY-RUN", "Would generate configbook at $out_path")?
+        return
+    }
+    let exts: Vec<str> = ["yaml", "yml", "tpl", "html"]
+    let a = docs_find_ext(c.root, "bones/config", exts.clone())
+    let b = docs_find_ext(c.root, c.themes.clone(), exts)
+    let all: Vec<str> = []
+    for p in a { all.push(p.clone()) }
+    for p in b { all.push(p.clone()) }
+    let files = docs_sort(move all)
+    let text = "---\ntitle: Rotkeeper Configbook\nsubtitle: YAML configuration and templates used by rotkeeper\n---\n\n"
+    for rel in files {
+        let full = "${c.root}/$rel"
+        if !audit_is_file(full) { continue }
+        let raw = docs_read_text(full)?
+        text.push("<!-- START $rel::${c.suffix} -->\n\n")
+        text.push(raw)
+        text.push("<!-- END $rel::${c.suffix} -->\n\n")
+    }
+    docs_write_atomic(out_path, text)?
+    book_log(mut c, "INFO", "Configbook written to $out_path")?
+}
+
+priv fn book_run_contentbook(mut c: BookCtx) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let out_path = "${c.root}/bones/book-reports/rotkeeper-contentbook.md"
+    if !book_validate(mut c, out_path) { return }
+    if c.dry {
+        book_log(mut c, "DRY-RUN", "Would generate full contentbook at $out_path")?
+        return
+    }
+    let exts: Vec<str> = ["md", "textile", "cook"]
+    let files = docs_sort(docs_find_ext(c.root, c.content.clone(), exts))
+    let text = "---\ntitle: Rotkeeper Contentbook\nsubtitle: All content sources with path markers\n---\n\n"
+    for rel in files {
+        let full = "${c.root}/$rel"
+        if !audit_is_file(full) { continue }
+        let raw = docs_read_text(full)?
+        let body = if c.strip { docs_strip_frontmatter(raw) } else { docs_awk_print(raw) }
+        text.push("<!-- START $rel::${c.suffix} -->\n\n")
+        text.push(body)
+        text.push("<!-- END $rel::${c.suffix} -->\n\n")
+    }
+    docs_write_atomic(out_path, text)?
+    book_log(mut c, "INFO", "Contentbook written to $out_path")?
+}
+
+priv fn book_run_contentmeta(mut c: BookCtx) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let out_path = "${c.root}/bones/book-reports/rotkeeper-contentmeta.yaml"
+    if !book_validate(mut c, out_path) { return }
+    if c.dry {
+        book_log(mut c, "DRY-RUN", "Would extract content metadata to $out_path")?
+        return
+    }
+    book_log(mut c, "INFO", "Extracting frontmatter YAML from content files...")?
+    let exts: Vec<str> = ["md", "textile", "cook"]
+    let files = docs_sort(docs_find_ext(c.root, c.content.clone(), exts))
+    let text = "\n"
+    for rel in files {
+        let full = "${c.root}/$rel"
+        if !audit_is_file(full) { continue }
+        let raw = docs_read_text(full)?
+        let lines = docs_split_lines(raw)
+        let inyaml: u64 = 0
+        for line in lines {
+            if line == "---" {
+                inyaml += 1
+                if inyaml == 1 {
+                    text.push("- path: $rel\n")
+                }
+                continue
+            }
+            if inyaml == 1 {
+                text.push("  ")
+                text.push(line)
+                text.push("\n")
+                continue
+            }
+            if inyaml >= 2 { break }
+        }
+        text.push("\n")
+    }
+    docs_write_atomic(out_path, text)?
+    book_log(mut c, "INFO", "Content metadata written to $out_path")?
+}
+
+priv fn book_pruned_dir(rel: str, output: str) -> bool {
+    if rel == ".git" || rel == ".freebuff" || rel == ".vscode" || rel == ".idea" { return true }
+    if rel == output { return true }
+    if rel == "bones/tmp" || rel == "bones/logs" || rel == "bones/reports" || rel == "bones/book-reports" || rel == "bones/archive" { return true }
+    false
+}
+
+priv fn book_walk_fsbook(root: str, rel: str, output: str, mut out: Vec<str>) -> () needs { std.sys.Fs } {
+    let base = if rel == "" { root.clone() } else { "$root/$rel" }
+    let entries = std.sys.Fs.list(base) catch { std.sys.IoError { .. } => return }
+    for e in entries {
+        let child = if rel == "" { e.name.clone() } else { "$rel/${e.name}" }
+        if e.kind == .Dir {
+            if book_pruned_dir(child, output) { continue }
+            book_walk_fsbook(root, child, output, mut out)
+        } else if e.kind == .File {
+            let name = e.name
+            if name.ends_with(".log") || name == ".DS_Store" || name.ends_with(".tmp") { continue }
+            if child == "bones/manifest.txt" { continue }
+            out.push(child)
+        }
+    }
+}
+
+priv fn book_run_fsbook(mut c: BookCtx) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let out_path = "${c.root}/bones/book-reports/rotkeeper-files.md"
+    if !book_validate(mut c, out_path) { return }
+    if c.dry {
+        book_log(mut c, "DRY-RUN", "Would generate file system catalog at $out_path")?
+        return
+    }
+    let generated = docs_clock_datetime()?
+    let text = "---\ntitle: Rotkeeper File System Catalog\nsubtitle: Complete directory listing of the project\ngenerated: $generated\n---\n\n"
+    let files: Vec<str> = []
+    book_walk_fsbook(c.root, "", c.output, mut files)
+    let sorted = docs_sort(move files)
+    for rel in sorted {
+        text.push("- $rel\n")
+    }
+    docs_write_atomic(out_path, text)?
+    book_log(mut c, "INFO", "File system catalog written to $out_path")?
+}
+
+priv fn book_run_collapse(mut c: BookCtx) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let out_path = "${c.root}/bones/book-reports/collapsed-content.yaml"
+    if !book_validate(mut c, out_path) { return }
+    if c.dry {
+        book_log(mut c, "DRY-RUN", "Would collapse reports into $out_path")?
+        return
+    }
+    book_log(mut c, "INFO", "Collapsing reports into YAML...")?
+    let dir = "${c.root}/bones/book-reports"
+    let names: Vec<str> = []
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+    for e in entries {
+        if e.kind == .File && e.name.starts_with("rotkeeper-") && e.name.ends_with(".md") {
+            names.push(e.name.clone())
+        }
+    }
+    let sorted = docs_sort(move names)
+    let text = "\n"
+    for filename in sorted {
+        let full = "$dir/$filename"
+        if !audit_is_file(full) { continue }
+        let raw = docs_read_text(full)?
+        let mut_title = docs_frontmatter_field(raw, "title")
+        let subtitle = docs_frontmatter_field(raw, "subtitle")
+        if mut_title == "" {
+            mut_title = filename.clone()
+            if mut_title.ends_with(".md") { mut_title = mut_title[0..mut_title.len() - 3].clone() }
+        }
+        text.push("- filename: $filename\n")
+        text.push("  title: $mut_title\n")
+        text.push("  subtitle: $subtitle\n")
+        text.push("  body: |\n")
+        let body = docs_strip_frontmatter(raw)
+        for line in docs_split_lines(body) {
+            text.push("    ")
+            text.push(line)
+            text.push("\n")
+        }
+    }
+    docs_write_atomic(out_path, text)?
+    book_log(mut c, "INFO", "Wrote $out_path")?
+}
+
+priv fn book_run_mode(mut c: BookCtx, mode: str) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    if mode == "scriptbookfull" { book_run_scriptbook_full(mut c)? }
+    else if mode == "docbook" { book_run_docbook(mut c)? }
+    else if mode == "docbookclean" { book_run_docbook_clean(mut c)? }
+    else if mode == "configbook" { book_run_configbook(mut c)? }
+    else if mode == "fsbook" { book_run_fsbook(mut c)? }
+    else if mode == "contentbook" { book_run_contentbook(mut c)? }
+    else if mode == "contentmeta" { book_run_contentmeta(mut c)? }
+    else if mode == "collapse" { book_run_collapse(mut c)? }
+}
+
+priv fn book_command(s: Site, args: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let mode = ""
+    let dry = false
+    let quiet = true
+    let strip = false
+    let force = false
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--scriptbook-full" { mode = "scriptbookfull" }
+        else if a == "--docbook" { mode = "docbook" }
+        else if a == "--all" { mode = "all" }
+        else if a == "--collapse" { mode = "collapse" }
+        else if a == "--docbook-clean" { mode = "docbookclean" }
+        else if a == "--configbook" { mode = "configbook" }
+        else if a == "--fsbook" { mode = "fsbook" }
+        else if a == "--contentbook" { mode = "contentbook" }
+        else if a == "--contentmeta" { mode = "contentmeta" }
+        else if a == "--config" {
+            if i + 1 >= args.len() { fail error("--config requires an argument") }
+            i += 1
+        } else if a == "--dry-run" { dry = true }
+        else if a == "--strip-frontmatter" { strip = true }
+        else if a == "--force-bind" { force = true }
+        else if a == "--verbose" { quiet = false }
+        else if a == "--quiet" { quiet = true }
+        else if a == "--debug" { quiet = false }
+        else if a == "--help" || a == "-h" || a == "--version" || a == "-v" {
+        } else {
+            fail error("Unknown option: $a")
+        }
+        i += 1
+    }
+    if dry { quiet = false }
+    let show_logs = !quiet
+    let seed = "book:${std.text.show(std.time.wall_ns())}:${s.root}"
+    let suffix = docs_sha8(seed)
+    let c = BookCtx {
+        root: s.root.clone(), content: s.dirs.content.clone(), themes: s.dirs.themes.clone(),
+        output: s.dirs.output.clone(), suffix: suffix, dry: dry, strip: strip, force: force,
+        show_logs: show_logs, out: "", code: 0,
+    }
+    book_log(mut c, "INFO", "Running rc-book.sh safely bounded.")?
+    if mode == "" {
+        book_warn("No mode selected — defaulting to --all")?
+        mode = "all"
+    }
+    let total = book_size(s.root, s.dirs.content)
+    if total > 5242880u64 {
+        if !force {
+            fail error("Resulting binder will be massive (>5MB). Aborting. Append --force-bind to proceed.")
+        }
+        book_warn("Resulting binder will be massive (>5MB). Proceeding because --force-bind is set.")?
+    }
+    let book_dir = "${s.root}/bones/book-reports"
+    if !dry {
+        std.sys.Fs.make_dir_all(book_dir)?
+    }
+    if mode == "all" {
+        if dry {
+            book_log(mut c, "DRY-RUN", "Would generate all binders inside $book_dir safely.")?
+        } else {
+            for m in ["scriptbookfull", "docbook", "docbookclean", "configbook", "contentbook", "contentmeta", "fsbook", "collapse"] {
+                book_run_mode(mut c, m)?
+                if c.code != 0 { break }
+            }
+        }
+    } else {
+        book_run_mode(mut c, mode)?
+    }
+    Outcome { text: move c.out, code: c.code }
+}

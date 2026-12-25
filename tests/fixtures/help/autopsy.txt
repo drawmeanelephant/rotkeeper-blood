@@ -1,0 +1,28 @@
+rotkeeper-blood autopsy — Script dissection ritual (v0.10.0)
+
+Usage:
+  rotkeeper-blood autopsy [mode] [options]
+
+Description:
+  Catalogs ritual behavior: extracts --help output from all rc-*.sh
+  scripts and scans scripts for file-write operations into reference
+  reports under bones/reports/.
+
+Modes:
+  --help-report    Extract --help output from all rc-*.sh into a reference report
+  --output-report  Scan scripts for file-write operations and catalog outputs
+  --all            Run both reports (default)
+
+Options:
+  --dry-run        Preview without writing
+  --verbose        Detailed logging
+  --help, -h       Show this help message and exit
+  --version, -v    Show script version and quit
+
+Examples:
+  rotkeeper-blood autopsy                  # Both reports (default)
+  rotkeeper-blood autopsy --help-report    # Help catalog only
+
+Exit codes:
+  0    Success
+  1    Report generation failure

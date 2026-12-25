@@ -13,6 +13,10 @@ Commands:
   bump        Record a microrelease update and synchronize version markers
   links       Audit rendered HTML links and local asset references
   a11y        Audit theme accessibility: contrast, focus states, legibility
+  book        Aggregate documentation into bound book reports
+  dip         Generate references and audit documentation coverage
+  autopsy     Catalog script help and output behavior
+  showcase    Generate showcase content for every HTML template
   test        Run the integration test harness matrix (alias: smoke)
   smoke       Alias for test
 
@@ -26,6 +30,10 @@ Examples:
   rotkeeper-blood bump --patch -m "Fix wrap bug"
   rotkeeper-blood links --verbose
   rotkeeper-blood a11y --json
+  rotkeeper-blood book --fsbook
+  rotkeeper-blood dip --dry-run
+  rotkeeper-blood autopsy --all
+  rotkeeper-blood showcase --dry-run
   rotkeeper-blood test --dry-run
   rotkeeper-blood test --site
 

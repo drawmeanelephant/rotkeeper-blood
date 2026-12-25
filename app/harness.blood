@@ -369,12 +369,51 @@ priv fn h_json_slice(text: str) -> str {
     text[start..end + 1].clone()
 }
 
+priv fn h_book(s: Site, args: Vec<str>) -> (u8, str, str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    try {
+        let o = book_command(s, args)?
+        (o.code, o.text.clone(), "")
+    } catch {
+        Problem { message } => (1u8, "", message),
+        std.sys.IoError { kind, path } => (1u8, "", "$path: $kind"),
+    }
+}
+
+priv fn h_autopsy(s: Site, args: Vec<str>) -> (u8, str, str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    try {
+        let o = autopsy_command(s, args)?
+        (o.code, o.text.clone(), "")
+    } catch {
+        std.sys.IoError { kind, path } => (1u8, "", "$path: $kind"),
+    }
+}
+
+priv fn h_showcase(s: Site, args: Vec<str>) -> (u8, str, str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    try {
+        let o = showcase_command(s, args)?
+        (o.code, o.text.clone(), "")
+    } catch {
+        Problem { message } => (1u8, "", message),
+        std.sys.IoError { kind, path } => (1u8, "", "$path: $kind"),
+    }
+}
+
+priv fn h_dip(s: Site, args: Vec<str>) -> (u8, str, str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    try {
+        let o = dip_command(s, args)?
+        (o.code, o.text.clone(), "")
+    } catch {
+        Problem { message } => (1u8, "", message),
+        std.sys.IoError { kind, path } => (1u8, "", "$path: $kind"),
+    }
+}
+
 priv fn h_contract(mut h: Harness, tmp: str) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { Problem, std.sys.IoError } {
     h_section(mut h, "Command contract: --help is non-mutating, --version is consistent")
     let site = "$tmp/contract-site"
     h_make_site(site, "crypt")?
     let before = h_snapshot(site)?
-    let commands: Vec<str> = ["preflight", "status", "render", "assets", "pack", "release", "bump", "links", "a11y", "test", "smoke"]
+    let commands: Vec<str> = ["preflight", "status", "render", "assets", "pack", "release", "bump", "links", "a11y", "book", "dip", "autopsy", "showcase", "test", "smoke"]
     for cmd in commands {
         let (hc, ho, he) = h_run([cmd.clone(), "--help"])
         h_check(mut h, hc == 0 && ho != "", 134, "$cmd --help exits 0 with output", "code=$hc stderr=$he")
@@ -416,12 +455,6 @@ priv fn h_contract(mut h: Harness, tmp: str) -> () needs { std.sys.Fs, std.sys.S
         h_check(mut h, c == 1 && combined.contains("not implemented in rotkeeper-blood yet"), 1, "deferred command '$cmd' is explicit, not faked", "code=$c out=$combined")
     }
     h_deferred(mut h, "scan and glue", "issue #8 deferred upstream pending a comment-preserving pkg/yaml edit API")
-    for cmd in ["book", "dip", "autopsy", "showcase"] {
-        let (c, o, e) = h_run([cmd.clone()])
-        let combined = if e != "" { "$o$e" } else { o.clone() }
-        h_check(mut h, c == 1 && combined.contains("not implemented in rotkeeper-blood yet"), 1, "deferred command '$cmd' is explicit, not faked", "code=$c out=$combined")
-    }
-    h_deferred(mut h, "book, dip, autopsy, showcase", "issue #11 not implemented; DIP matrix, command index, sidecar and guide gates are reported as unsupported")
     h_unsupported(mut h, "Oliver adapter contract probes", "native renderer has no external Oliver binary or subprocess; renderer selection and preflight checks are exercised natively")
     h_unsupported(mut h, "Oliver setup installer regressions", "no Oliver dependency; setup.sh is shell-only")
     h_unsupported(mut h, "Shell tool selection and JSON regressions", "native std.json replaces jq/gawk; no bawk/bjq selection")
@@ -1487,7 +1520,7 @@ priv fn h_site_gates(mut h: Harness, tmp: str, style: str) -> () needs { std.sys
     h_check(mut h, rc == 0, 1, "$style site fixture renders", "code=$rc err=$re")
     let findings = h_site_gate_check(root, style)?
     h_check(mut h, findings.is_empty(), 171, "$style Help/Docs site gates pass", if findings.is_empty() { "" } else { findings.get(0) ?? "gate failure" })
-    h_unsupported(mut h, "DIP matrix, command index, sidecar and guide gates", "requires issue #11 (book, dip, autopsy, showcase); reported as unsupported rather than faked")
+    h_unsupported(mut h, "DIP matrix, command index, sidecar and guide gates", "native harness runs book/autopsy/showcase/dip commands but does not replicate the reference Python DIP gate assertions; covered by integration and differential fixtures")
 
     let docs_rel = "${l.output}/docs/index.html"
     let help_rel = "${l.output}/help/index.html"
@@ -1554,7 +1587,7 @@ priv fn h_site_gates(mut h: Harness, tmp: str, style: str) -> () needs { std.sys
     h_write(root, css_rel, css_orig)?
     let restored = h_site_gate_check(root, style)?
     h_check(mut h, restored.is_empty(), 171, "$style site gates pass after restoring fixtures", if restored.is_empty() { "" } else { restored.get(0) ?? "gate failure" })
-    h_unsupported(mut h, "DIP negative regressions (commands, reference, manual-index, sidecars, orphan, guides, degraded)", "require issue #11 DIP matrix and command-reference generation")
+    h_unsupported(mut h, "DIP negative regressions (commands, reference, manual-index, sidecars, orphan, guides, degraded)", "covered by integration and differential DIP fixtures rather than the native harness")
 }
 
 priv fn harness_dry_run() -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
@@ -1620,7 +1653,14 @@ priv fn harness_site(root: str) -> Outcome needs { std.sys.Fs, std.sys.Stdio, st
     let style = s.dirs.style.clone()
     let (pc, po, pe) = h_preflight(copy, false)
     h_check(mut h, pc == 0, 1, "site preflight passes", "code=$pc out=$po err=$pe")
-    h_unsupported(mut h, "book --fsbook, autopsy --all, dip", "requires issue #11; DIP-dependent site gates are reported as unsupported")
+    let (bc, bo, be) = h_book(s, ["book", "--fsbook"])
+    h_check(mut h, bc == 0, 1, "site book --fsbook succeeds", "code=$bc out=$bo err=$be")
+    let (ac, ao, ae) = h_autopsy(s, ["autopsy", "--all"])
+    h_check(mut h, ac == 0, 1, "site autopsy --all succeeds", "code=$ac out=$ao err=$ae")
+    let (sc2, so2, se2) = h_showcase(s, ["showcase", "--dry-run"])
+    h_check(mut h, sc2 == 0, 1, "site showcase --dry-run succeeds", "code=$sc2 out=$so2 err=$se2")
+    let (dc, do, de) = h_dip(s, ["dip", "--dry-run"])
+    h_check(mut h, dc == 0, 1, "site dip --dry-run succeeds", "code=$dc out=$do err=$de")
     let (rc, ro, re) = h_render(s, [], false)
     h_check(mut h, rc == 0, 1, "site render succeeds", "code=$rc err=$re")
     if rc != 0 && re.contains("unsupported input") {

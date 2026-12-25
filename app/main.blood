@@ -20,6 +20,10 @@ priv fn top_help(version: str) -> str {
     out.push("  bump        Record a microrelease update and synchronize version markers\n")
     out.push("  links       Audit rendered HTML links and local asset references\n")
     out.push("  a11y        Audit theme accessibility: contrast, focus states, legibility\n")
+    out.push("  book        Aggregate documentation into bound book reports\n")
+    out.push("  dip         Generate references and audit documentation coverage\n")
+    out.push("  autopsy     Catalog script help and output behavior\n")
+    out.push("  showcase    Generate showcase content for every HTML template\n")
     out.push("  test        Run the integration test harness matrix (alias: smoke)\n")
     out.push("  smoke       Alias for test\n\n")
     out.push("Examples:\n")
@@ -32,6 +36,10 @@ priv fn top_help(version: str) -> str {
     out.push("  rotkeeper-blood bump --patch -m \"Fix wrap bug\"\n")
     out.push("  rotkeeper-blood links --verbose\n")
     out.push("  rotkeeper-blood a11y --json\n")
+    out.push("  rotkeeper-blood book --fsbook\n")
+    out.push("  rotkeeper-blood dip --dry-run\n")
+    out.push("  rotkeeper-blood autopsy --all\n")
+    out.push("  rotkeeper-blood showcase --dry-run\n")
     out.push("  rotkeeper-blood test --dry-run\n")
     out.push("  rotkeeper-blood test --site\n\n")
     out.push("Exit codes:\n  0    Success\n  1    Unknown command or ritual failure\n")
@@ -217,6 +225,91 @@ priv fn test_help(version: str) -> str {
     out
 }
 
+priv fn book_help(version: str) -> str {
+    let out = "rotkeeper-blood book — Aggregate documentation into bound book reports (v$version)\n\n"
+    out.push("Usage:\n  rotkeeper-blood book <mode> [options]\n\n")
+    out.push("Description:\n  Binds retrieval artifacts under bones/book-reports/: filesystem\n  catalogs for DIP discovery, documentation/script/config books, and\n  content metadata. Outputs are generated retrieval aids, not policy.\n  With no mode selected, runs all modes.\n\n")
+    out.push("Modes:\n")
+    out.push("  --fsbook          Filesystem catalog consumed by DIP for core-file discovery\n")
+    out.push("  --docbook         Bind documentation pages\n")
+    out.push("  --docbook-clean   Bind documentation pages, cleaning stale targets\n")
+    out.push("  --scriptbook-full Bind active scripts\n")
+    out.push("  --configbook      Bind configuration and templates\n")
+    out.push("  --contentbook     Bind content pages\n")
+    out.push("  --contentmeta     Emit content metadata\n")
+    out.push("  --collapse        Collapse a book or content tree\n")
+    out.push("  --all             Run all modes in sequence\n")
+    out.push("  --force-bind      Allow larger than safe default bind\n\n")
+    out.push("Options:\n")
+    out.push("  --strip-frontmatter Strip frontmatter from applicable book bodies\n")
+    out.push("  --config FILE  Set the optional config argument\n")
+    out.push("  --dry-run      Preview the bind without writing\n")
+    out.push("  --verbose      Detailed output\n")
+    out.push("  --help, -h     Show help\n")
+    out.push("  --version, -v  Show version and quit\n\n")
+    out.push("Examples:\n")
+    out.push("  rotkeeper-blood book --fsbook                          # Filesystem catalog for DIP\n")
+    out.push("  rotkeeper-blood book --docbook-clean --strip-frontmatter\n")
+    out.push("  rotkeeper-blood book --configbook --dry-run            # Preview config bind\n\n")
+    out.push("Exit codes:\n  0         Success\n  1         Bind failure or size safeguard refusal\n  3         Write-boundary violation\n")
+    out
+}
+
+priv fn dip_help(version: str) -> str {
+    let out = "rotkeeper-blood dip — Document Improvement Project audit (v$version)\n\n"
+    out.push("Usage:\n  rotkeeper-blood dip [options]\n\n")
+    out.push("Description:\n  Reports required-section state and TODO:/Not found: placeholders,\n  including Notes, plus sidecar coverage and unreachable sidecars.\n  Staleness uses git commit dates, never checkout times; shallow or\n  missing history is unknown. Missing help input is reported as degraded\n  (command references read static script help directly).\n  Bare dip-whitelist.txt paths protect docs from obsolete moves;\n  exempt: <core path> | <reason> skips reference generation and coverage.\n  Moves obsolete docs only with explicit ownership evidence.\n  Refreshes the marked command index from dispatcher source. Pages with\n  doc_type: guide and no target_file are preserved and reported separately.\n\n")
+    out.push("Options:\n")
+    out.push("  --dry-run      Preview actions without moving or writing docs\n")
+    out.push("  --verbose      Detailed output\n")
+    out.push("  --quiet        Suppress informational output\n")
+    out.push("  --json         Emit a machine-readable DIP matrix JSON on stdout\n")
+    out.push("  --help, -h     Show help\n")
+    out.push("  --version, -v  Show version and quit\n\n")
+    out.push("Examples:\n")
+    out.push("  rotkeeper-blood dip --dry-run     # Audit without moving or writing docs\n")
+    out.push("  rotkeeper-blood dip               # Full audit and matrix publication\n")
+    out.push("  rotkeeper-blood dip --json        # Machine-readable matrix output\n\n")
+    out.push("Exit codes:\n  0         Audit completed (findings live in the matrix report)\n  nonzero   Audit could not complete\n")
+    out
+}
+
+priv fn autopsy_help(version: str) -> str {
+    let out = "rotkeeper-blood autopsy — Script dissection ritual (v$version)\n\n"
+    out.push("Usage:\n  rotkeeper-blood autopsy [mode] [options]\n\n")
+    out.push("Description:\n  Catalogs ritual behavior: extracts --help output from all rc-*.sh\n  scripts and scans scripts for file-write operations into reference\n  reports under bones/reports/.\n\n")
+    out.push("Modes:\n")
+    out.push("  --help-report    Extract --help output from all rc-*.sh into a reference report\n")
+    out.push("  --output-report  Scan scripts for file-write operations and catalog outputs\n")
+    out.push("  --all            Run both reports (default)\n\n")
+    out.push("Options:\n")
+    out.push("  --dry-run        Preview without writing\n")
+    out.push("  --verbose        Detailed logging\n")
+    out.push("  --help, -h       Show this help message and exit\n")
+    out.push("  --version, -v    Show script version and quit\n\n")
+    out.push("Examples:\n")
+    out.push("  rotkeeper-blood autopsy                  # Both reports (default)\n")
+    out.push("  rotkeeper-blood autopsy --help-report    # Help catalog only\n\n")
+    out.push("Exit codes:\n  0    Success\n  1    Report generation failure\n")
+    out
+}
+
+priv fn showcase_help(version: str) -> str {
+    let out = "rotkeeper-blood showcase — Generate showcase content for every HTML template (v$version)\n\n"
+    out.push("Usage:\n  rotkeeper-blood showcase [options]\n\n")
+    out.push("Description:\n  Auto-scaffolds a test page per HTML template under\n  home/content/showcase/ and renders a gallery index, so every theme\n  has visible sample output.\n\n")
+    out.push("Options:\n")
+    out.push("  --dry-run        Preview generated showcase pages without writing\n")
+    out.push("  --verbose        Show detailed logs\n")
+    out.push("  --help, -h       Show this help message\n")
+    out.push("  --version, -v    Show script version and quit\n\n")
+    out.push("Examples:\n")
+    out.push("  rotkeeper-blood showcase --dry-run      # Preview gallery scaffolding\n")
+    out.push("  rotkeeper-blood showcase                # Generate showcase content\n\n")
+    out.push("Exit codes:\n  0    Success\n  1    Generation failure\n")
+    out
+}
+
 priv fn command_help(cmd: str, version: str) -> str {
     if cmd == "status" { return status_help() }
     if cmd == "preflight" { return preflight_help(version) }
@@ -227,6 +320,10 @@ priv fn command_help(cmd: str, version: str) -> str {
     if cmd == "bump" { return bump_help(version) }
     if cmd == "links" { return links_help(version) }
     if cmd == "a11y" { return a11y_help(version) }
+    if cmd == "book" { return book_help(version) }
+    if cmd == "dip" { return dip_help(version) }
+    if cmd == "autopsy" { return autopsy_help(version) }
+    if cmd == "showcase" { return showcase_help(version) }
     if cmd == "test" || cmd == "smoke" { return test_help(version) }
     top_help(version)
 }
@@ -265,8 +362,8 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sy
     if cmd == "reseed" {
         return Outcome { text: "ERROR: The 'reseed' command has been permanently removed. Rotkeeper initialization is now non-destructive and layout-driven.\n", code: 1 }
     }
-    if cmd != "status" && cmd != "preflight" && cmd != "render" && cmd != "assets" && cmd != "pack" && cmd != "release" && cmd != "bump" && cmd != "links" && cmd != "a11y" && cmd != "test" && cmd != "smoke" {
-        if cmd == "init" || cmd == "new" || cmd == "scan" || cmd == "autopsy" || cmd == "glue" || cmd == "showcase" || cmd == "dip" || cmd == "book" {
+    if cmd != "status" && cmd != "preflight" && cmd != "render" && cmd != "assets" && cmd != "pack" && cmd != "release" && cmd != "bump" && cmd != "links" && cmd != "a11y" && cmd != "book" && cmd != "dip" && cmd != "autopsy" && cmd != "showcase" && cmd != "test" && cmd != "smoke" {
+        if cmd == "init" || cmd == "new" || cmd == "scan" || cmd == "glue" {
             fail error("The '$cmd' command is not implemented in rotkeeper-blood yet.")
         }
         fail error("Unknown command: $cmd\n       Run: rotkeeper-blood help  (lists all commands)")
@@ -292,6 +389,14 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sy
         if cmd == "pack" { return Outcome { text: pack_command(s, args)?, code: 0 } }
         if cmd == "release" { return Outcome { text: release_command(s, args)?, code: 0 } }
         return Outcome { text: bump_command(s, args)?, code: 0 }
+    }
+    if cmd == "book" || cmd == "dip" || cmd == "autopsy" || cmd == "showcase" {
+        let root = discover()?
+        let s = load_site(root, false, false, false)?
+        if cmd == "book" { return book_command(s, args)? }
+        if cmd == "dip" { return dip_command(s, args)? }
+        if cmd == "autopsy" { return autopsy_command(s, args)? }
+        return showcase_command(s, args)?
     }
     let dry = false
     let verbose = false
