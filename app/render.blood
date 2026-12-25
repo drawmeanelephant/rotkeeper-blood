@@ -121,7 +121,12 @@ priv fn render(s: Site, selection: Vec<str>, dry: bool, verbose: bool) -> str ne
     let base = "${s.root}/${l.content}"
     let sources = files(base)?
     for requested in selection {
-        if !relative(requested) || !(requested.ends_with(".md") || requested.ends_with(".textile")) || !sources.contains(requested) { fail error("expected an existing Markdown or Textile path under ${l.content}: $requested") }
+        if !relative(requested) || !sources.contains(requested) || !(requested.ends_with(".md") || requested.ends_with(".textile") || requested.ends_with(".cook")) {
+            fail error("expected an existing Markdown or Textile path under ${l.content}: $requested")
+        }
+        if requested.ends_with(".cook") {
+            fail error("$requested: unsupported input (cooklang is not supported by the native renderer)")
+        }
     }
     let planned: Vec<str> = []
     for name in sources {
