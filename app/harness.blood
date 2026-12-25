@@ -1,0 +1,1670 @@
+namespace rk
+
+priv struct Harness {
+    priv out: str,
+    priv failures: Vec<str>,
+    priv passed: u64,
+    priv code: u8,
+}
+
+priv fn Harness.new() -> Harness {
+    Harness { out: "", failures: [], passed: 0, code: 0 }
+}
+
+priv fn h_section(mut h: Harness, name: str) {
+    h.out.push("--- $name ---\n")
+}
+
+priv fn h_check(mut h: Harness, ok: bool, code: u8, label: str, detail: str) {
+    if ok {
+        h.passed += 1
+        h.out.push("  ✓ $label\n")
+    } else {
+        h.failures.push("$label: $detail")
+        h.out.push("  ✗ $label: $detail\n")
+        if h.code == 0 { h.code = code }
+    }
+}
+
+priv fn h_unsupported(mut h: Harness, name: str, reason: str) {
+    h.out.push("  [UNSUPPORTED] $name — $reason\n")
+}
+
+priv fn h_deferred(mut h: Harness, name: str, reason: str) {
+    h.out.push("  [DEFERRED] $name — $reason\n")
+}
+
+priv fn h_path(root: str, rel: str) -> str {
+    if rel == "" { root.clone() } else { "$root/$rel" }
+}
+
+priv fn h_mkdir(root: str, rel: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(h_path(root, rel))?
+}
+
+priv fn h_write(root: str, rel: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = h_path(root, rel)
+    let parent = std.path.parent(path) ?? ""
+    if parent != "" { std.sys.Fs.make_dir_all(parent)? }
+    std.sys.write_text(path, text)?
+}
+
+priv fn h_write_bytes(root: str, rel: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = h_path(root, rel)
+    let parent = std.path.parent(path) ?? ""
+    if parent != "" { std.sys.Fs.make_dir_all(parent)? }
+    std.sys.Fs.write(path, bytes)?
+}
+
+priv fn h_read(root: str, rel: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read_text(h_path(root, rel)) catch {
+        std.Malformed { .. } => fail std.sys.io(std.sys.IoKind.Invalid, h_path(root, rel)),
+        e => fail e,
+    }
+}
+
+priv fn h_exists(root: str, rel: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.exists(h_path(root, rel))?
+}
+
+priv fn h_remove(root: str, rel: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.remove_tree(h_path(root, rel))?
+}
+
+priv fn h_chmod(root: str, rel: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(h_path(root, rel), std.sys.OpenHow.ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, mode)?
+}
+
+priv fn h_walk(root: str, rel: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(h_path(root, rel))? {
+        let child = if rel == "" { entry.name.clone() } else { "$rel/${entry.name}" }
+        out.push(child.clone())
+        let st = std.sys.Fs.lstat(h_path(root, child))?
+        if st.kind == .Dir { h_walk(root, child, mut out)? }
+    }
+}
+
+priv fn h_snapshot(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let rels: Vec<str> = []
+    h_walk(root, "", mut rels)?
+    let lines: Vec<str> = []
+    for rel in rels {
+        let st = std.sys.Fs.lstat(h_path(root, rel))?
+        if st.kind == .File {
+            let bytes = std.sys.Fs.read(h_path(root, rel))?
+            lines.push("$rel|file|${std.enc.hex_32(std.crypto.sha256(bytes))}")
+        } else if st.kind == .Dir {
+            lines.push("$rel|dir|")
+        } else if st.kind == .Symlink {
+            lines.push("$rel|link|")
+        } else {
+            lines.push("$rel|other|")
+        }
+    }
+    lines.sort()
+    lines
+}
+
+priv fn h_snap_equal(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+priv fn h_copy_tree(src: str, dst: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dst)?
+    for entry in std.sys.Fs.list(src)? {
+        let from = "$src/${entry.name}"
+        let to = "$dst/${entry.name}"
+        let st = std.sys.Fs.lstat(from)?
+        if st.kind == .Dir {
+            h_copy_tree(from, to)?
+        } else if st.kind == .File {
+            let bytes = std.sys.Fs.read(from)?
+            std.sys.Fs.write(to, bytes)?
+            let fd = std.sys.Fs.open(to, std.sys.OpenHow.ReadWrite)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.set_file_mode(fd, st.mode.to_u32() & 0o7777u32)?
+        }
+    }
+}
+
+priv fn h_basename(path: str) -> str {
+    std.path.file_name(path) ?? path
+}
+
+priv fn h_has_semver(text: str) -> bool {
+    let i: u64 = 0
+    while i + 5 < text.len() {
+        if text.byte(i) == 'v' && text.byte(i + 1) >= '0' && text.byte(i + 1) <= '9' {
+            let j = i + 1
+            let d1: u64 = 0
+            while j < text.len() && text.byte(j) >= '0' && text.byte(j) <= '9' { j += 1; d1 += 1 }
+            if d1 > 0 && j < text.len() && text.byte(j) == '.' {
+                j += 1
+                let d2: u64 = 0
+                while j < text.len() && text.byte(j) >= '0' && text.byte(j) <= '9' { j += 1; d2 += 1 }
+                if d2 > 0 && j < text.len() && text.byte(j) == '.' {
+                    j += 1
+                    let d3: u64 = 0
+                    while j < text.len() && text.byte(j) >= '0' && text.byte(j) <= '9' { j += 1; d3 += 1 }
+                    if d3 > 0 { return true }
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn h_run(args: Vec<str>) -> (u8, str, str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    try {
+        let o = run(args)?
+        (o.code, o.text.clone(), "")
+    } catch {
+        Problem { message } => (1u8, "", message),
+        std.sys.IoError { kind, path } => (1u8, "", "$path: $kind"),
+    }
+}
+
+priv fn h_preflight(root: str, dry: bool) -> (u8, str, str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    try {
+        let o = preflight(root, dry, false, false)?
+        (o.code, o.text.clone(), "")
+    } catch {
+        Problem { message } => (1u8, "", message),
+        std.sys.IoError { kind, path } => (1u8, "", "$path: $kind"),
+    }
+}
+
+priv fn h_render(s: Site, selection: Vec<str>, dry: bool) -> (u8, str, str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    try {
+        let text = render(s, selection, dry, false)?
+        (0u8, text, "")
+    } catch {
+        Problem { message } => (1u8, "", message),
+        std.sys.IoError { kind, path } => (1u8, "", "$path: $kind"),
+    }
+}
+
+priv fn h_assets(s: Site, dry: bool) -> (u8, str, str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    try {
+        let text = assets_command(s, dry, false)?
+        (0u8, text, "")
+    } catch {
+        Problem { message } => (1u8, "", message),
+        std.sys.IoError { kind, path } => (1u8, "", "$path: $kind"),
+    }
+}
+
+priv fn h_pack(s: Site, args: Vec<str>) -> (u8, str, str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    try {
+        let text = pack_command(s, args)?
+        (0u8, text, "")
+    } catch {
+        Problem { message } => (1u8, "", message),
+        std.sys.IoError { kind, path } => (1u8, "", "$path: $kind"),
+    }
+}
+
+priv fn h_release(s: Site, args: Vec<str>) -> (u8, str, str) needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let text = release_command(s, args)?
+        (0u8, text, "")
+    } catch {
+        Problem { message } => (1u8, "", message),
+        std.sys.IoError { kind, path } => (1u8, "", "$path: $kind"),
+    }
+}
+
+priv fn h_bump(s: Site, args: Vec<str>) -> (u8, str, str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    try {
+        let text = bump_command(s, args)?
+        (0u8, text, "")
+    } catch {
+        Problem { message } => (1u8, "", message),
+        std.sys.IoError { kind, path } => (1u8, "", "$path: $kind"),
+    }
+}
+
+priv fn h_status(s: Site, short: bool, json: bool) -> (u8, str, str) needs { std.sys.Fs } {
+    try {
+        let text = status(s, short, json)?
+        (0u8, text, "")
+    } catch {
+        Problem { message } => (1u8, "", message),
+        std.sys.IoError { kind, path } => (1u8, "", "$path: $kind"),
+    }
+}
+
+priv fn h_links(s: Site, args: Vec<str>) -> (u8, str, str) needs { std.sys.Fs, std.sys.Clock } {
+    try {
+        let o = links_command(s, args)?
+        (o.code, o.text.clone(), "")
+    } catch {
+        Problem { message } => (1u8, "", message),
+        std.sys.IoError { kind, path } => (1u8, "", "$path: $kind"),
+    }
+}
+
+priv fn h_a11y(s: Site, args: Vec<str>) -> (u8, str, str) needs { std.sys.Fs, std.sys.Clock } {
+    try {
+        let o = a11y_command(s, args)?
+        (o.code, o.text.clone(), "")
+    } catch {
+        Problem { message } => (1u8, "", message),
+        std.sys.IoError { kind, path } => (1u8, "", "$path: $kind"),
+    }
+}
+
+priv fn h_load(root: str, require_bones: bool, validate_ext: bool, resolve_theme: bool) -> (Option<Site>, str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    try {
+        let s = load_site(root, require_bones, validate_ext, resolve_theme)?
+        (Option.Some(s), "")
+    } catch {
+        Problem { message } => (Option.None, message),
+        std.sys.IoError { kind, path } => (Option.None, "$path: $kind"),
+    }
+}
+
+priv fn h_config(style: str) -> str {
+    "project: \"Test Tomb\"\nauthor: \"Test Necromancer\"\ntitle: \"Test Tomb\"\nlayout_style: $style\ninput_format: markdown\nrender_profile: html\nmarkdown_extensions: [comments, highlights, callouts]\ndefault_template: theme-test.html\ntheme_registry:\n  default: theme-test.html\n  test: theme-test.html\n  fieldnotes: theme-fieldnotes.html\nnavigation:\n  label: \"Primary Navigation\"\n  items:\n    - label: \"Home\"\n      target: \"index.html\"\n    - label: \"Docs\"\n      target: \"docs/index.html\"\n"
+}
+
+priv fn h_template_test() -> str {
+    "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>$$title$$</title>\n<link rel=\"stylesheet\" href=\"$$assets_root$$css/theme-test.css\">\n</head>\n<body class=\"rk-page\">\n<site-nav></site-nav>\n<h1>$$title$$</h1>\n$$body$$\n</body>\n</html>\n"
+}
+
+priv fn h_template_fieldnotes() -> str {
+    "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>$$title$$</title>\n<link rel=\"stylesheet\" href=\"$$assets_root$$css/theme-fieldnotes.css\">\n</head>\n<body class=\"rk-page\">\n<site-nav></site-nav>\n<h1>$$title$$</h1>\n$$body$$\n</body>\n</html>\n"
+}
+
+priv fn h_blob() -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..3 {
+        for i in 0..256u64 { out.push(i.to_u8()) }
+    }
+    out
+}
+
+priv fn h_css() -> str {
+    ":root { --bg: #ffffff; --text: #000000; --muted: #000000; --accent: #000000; --code-bg: #000000; --code-text: #ffffff; --surface: #f0f0f0; }\n.btn:focus { outline: 2px solid #000; }\ntable { overflow-x: auto; } pre { overflow-x: auto; }\n"
+}
+
+priv fn h_make_site(root: str, style: str) -> () needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let l = layout(style)?
+    for dir in ["bones/config", "bones/meta", "bones/scripts", "bones/reports", "bones/archive", "bones/logs", "bones/tmp", "bones/book-reports", l.content.clone(), l.themes.clone(), "${l.assets}/css", "${l.assets}/nested", "${l.content}/docs/road-to-bones", "${l.content}/docs", "${l.content}/help", "${l.content}/field-station"] {
+        h_mkdir(root, dir)?
+    }
+    h_write(root, "bones/config/rotkeeper.yaml", h_config(style))?
+    h_write(root, "bones/config/version", "0.10.0\n")?
+    h_write(root, "CHANGELOG.md", "# Changelog\n\n## [0.10.0] - 2026-01-01\n\n- Initial\n")?
+    h_write(root, "${l.content}/docs/road-to-bones/index.md", "# Road to Bones\n\n<!-- LIVING_BUILDLOG_START -->\n* `v0.10.0` - (2026-01-01 00:00) - Initial\n")?
+    h_write(root, "${l.themes}/theme-test.html", h_template_test())?
+    h_write(root, "${l.themes}/theme-fieldnotes.html", h_template_fieldnotes())?
+    h_write(root, "${l.assets}/css/theme-test.css", h_css())?
+    h_write(root, "${l.assets}/css/theme-fieldnotes.css", h_css())?
+    h_write(root, "${l.content}/index.md", "---\ntitle: Test Tomb\ndescription: A test site\n---\n# Test Tomb\n\nWelcome to the %%private%% test site. ==Highlighted== text.\n\n> [!NOTE]\n> A callout.\n\nSee [Guide](guide.md), [Guide anchor](guide.md#section-1), [Guide query](guide.md?v=1#section-1), [External](https://example.com/docs.md), [Mail](mailto:test@example.com), [Angle](<guide.md>).\n")?
+    h_write(root, "${l.content}/guide.md", "---\ntitle: Guide\n---\n# Guide\n\n<a id=\"section-1\"></a>\n<a id=\"fragment\"></a>\n## Section 1\n\nBack to [Home](index.md).\n")?
+    h_write(root, "${l.content}/docs/index.md", "---\ntitle: Docs\n---\n# Docs\n\nDocumentation index. See [Guide](guide.md).\n")?
+    h_write(root, "${l.content}/docs/guide.md", "---\ntitle: Docs Guide\n---\n# Docs Guide\n\n<a id=\"details\"></a>\n## Details\n\nSee [Docs](index.md) and [Help](../help/index.md).\n")?
+    h_write(root, "${l.content}/help/index.md", "---\ntitle: Help\n---\n# Help\n\nHelp index. See [Docs](../docs/index.md).\n")?
+    h_write(root, "${l.content}/field-station/index.md", "---\ntitle: The Field Station\ntemplate: theme-fieldnotes.html\ndescription: A small record of overlooked places.\n---\n## A little closer to the ground\n\nThe Field Station is a fictional notebook.\n\n<ol class=\"field-list\">\n  <li><a href=\"edges.html\">Where the pavement ends</a></li>\n  <li><a href=\"rain.html\">After the rain</a></li>\n  <li><a href=\"notebook.html\">Keeping a field notebook</a></li>\n  <li><a href=\"about.html\">About this station</a></li>\n</ol>\n\n> The point is not to find something rare.\n")?
+    h_write(root, "${l.content}/field-station/edges.md", "---\ntitle: Where the pavement ends\ntemplate: theme-fieldnotes.html\n---\n## A border, not a boundary\n\nAt the end of the street, the pavement gives way.\n\n> Walk the same route twice.\n\n1. Where water has made its own path.\n2. Which plants are growing in shade.\n3. The places where a straight line has become less straight.\n\nContinue with [After the rain](rain.html).\n")?
+    h_write(root, "${l.content}/field-station/rain.md", "---\ntitle: After the rain\ntemplate: theme-fieldnotes.html\n---\n## A different map\n\nAfter a night of rain, the path has a new geography.\n\n| Place | First thing noticed | Later change |\n| --- | --- | --- |\n| Path edge | A line of small puddles | The edges dried first |\n| Stone wall | Moss a deeper green | Pale again by afternoon |\n\nSee [Keeping a field notebook](notebook.html).\n")?
+    h_write(root, "${l.content}/field-station/notebook.md", "---\ntitle: Keeping a field notebook\ntemplate: theme-fieldnotes.html\n---\n## Start with what you have\n\nA folded sheet will do.\n\n```text\nPlace:\nDate and weather:\nWhat I noticed:\n```\n\nRead [about the station](about.html).\n")?
+    h_write(root, "${l.content}/field-station/about.md", "---\ntitle: About this station\ntemplate: theme-fieldnotes.html\n---\n## A place to practice looking\n\nThe Field Station is fictional.\n\nFor the template contract, see the [guide](../docs/guide.html).\n")?
+    h_write(root, "${l.content}/ugly-edge-case.md", "---\ntitle: \"An \\\"Ugly\\\" Quoted Title\"\ndescription: |-\n  A multiline description\n  with quotes \"hello\" and breaks.\n---\n\n[Normal Link](guide.md)\n[Fragment Link](guide.md#section-1)\n[Query Link](guide.md?v=123#fragment)\n[External Link](https://example.com/docs.md)\n[Mailto Link](mailto:necromancer@example.com)\n[Angle Bracket Link](<guide.md>)\n[Angle Bracket External Link](<https://example.com/docs.md>)\n[Angle Bracket Fragment Link](<guide.md#section-1>)\n<a href=\"guide.md\">Raw HTML Link</a>\n")?
+    h_write(root, "${l.assets}/a.txt", "alpha")?
+    h_write_bytes(root, "${l.assets}/nested/blob.bin", h_blob())?
+    h_write(root, "${l.assets}/.DS_Store", "junk")?
+    h_write(root, "${l.assets}/nested/.DS_Store", "junk")?
+    h_write(root, "bones/meta/index.soul.md", "---\ntitle: 'A & B'\n---\n")?
+    h_write(root, "rotkeeper.sh", "#!/usr/bin/env bash\necho rotkeeper\n")?
+    h_chmod(root, "rotkeeper.sh", 0o755)?
+    h_write(root, "rotatui.sh", "#!/usr/bin/env bash\necho ui\n")?
+    h_write(root, "docs/guide.md", "# Guide\n")?
+    h_write(root, "scripts/setup.sh", "#!/usr/bin/env bash\necho setup\n")?
+    h_chmod(root, "scripts/setup.sh", 0o755)?
+    h_write(root, "bones/asset-manifest.yaml", "# assets: []\n")?
+    h_write(root, "bones/scripts/rc-utils.sh", "# rc-utils\n")?
+}
+
+priv fn h_asset_ledger(root: str, assets_rel: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let rels: Vec<str> = []
+    h_walk(h_path(root, assets_rel), "", mut rels)?
+    let entries: Vec<str> = []
+    for rel in rels {
+        let st = std.sys.Fs.lstat(h_path(root, "$assets_rel/$rel"))?
+        if st.kind != .File { continue }
+        if h_basename(rel) == ".DS_Store" { continue }
+        let bytes = std.sys.Fs.read(h_path(root, "$assets_rel/$rel"))?
+        entries.push("$rel|${std.enc.hex_32(std.crypto.sha256(bytes))}")
+    }
+    entries.sort()
+    if entries.is_empty() { return ["# assets: []\n"] }
+    let lines: Vec<str> = []
+    for entry in entries {
+        let bar = entry.find("|") ?? entry.len()
+        let rel = entry[0..bar]
+        let digest = entry[bar + 1..entry.len()]
+        lines.push("- path: \"$rel\"\n  sha256: \"$digest\"\n")
+    }
+    lines
+}
+
+priv fn h_ledger_text(root: str, assets_rel: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parts = h_asset_ledger(root, assets_rel)?
+    std.text.join(parts, "")
+}
+
+priv fn h_json_slice(text: str) -> str {
+    let start = text.find("{") ?? text.len()
+    let end = text.rfind("}") ?? 0
+    if start >= text.len() || end < start { return "{}" }
+    text[start..end + 1].clone()
+}
+
+priv fn h_contract(mut h: Harness, tmp: str) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    h_section(mut h, "Command contract: --help is non-mutating, --version is consistent")
+    let site = "$tmp/contract-site"
+    h_make_site(site, "crypt")?
+    let before = h_snapshot(site)?
+    let commands: Vec<str> = ["preflight", "status", "render", "assets", "pack", "release", "bump", "links", "a11y", "test", "smoke"]
+    for cmd in commands {
+        let (hc, ho, he) = h_run([cmd.clone(), "--help"])
+        h_check(mut h, hc == 0 && ho != "", 134, "$cmd --help exits 0 with output", "code=$hc stderr=$he")
+        let (vc, vo, ve) = h_run([cmd.clone(), "--version"])
+        h_check(mut h, vc == 0 && h_has_semver(vo), 134, "$cmd --version prints semver", "code=$vc out=$vo stderr=$ve")
+    }
+    for a in ["help", "--help", "-h"] {
+        let (c, o, e) = h_run([a.clone()])
+        h_check(mut h, c == 0 && o != "", 134, "top-level $a exits 0 with output", "code=$c stderr=$e")
+    }
+    for a in ["--version", "-v"] {
+        let (c, o, e) = h_run([a.clone()])
+        h_check(mut h, c == 0 && h_has_semver(o), 134, "top-level $a prints semver", "code=$c out=$o stderr=$e")
+    }
+    let after = h_snapshot(site)?
+    h_check(mut h, h_snap_equal(before, after), 134, "help and version do not mutate the workspace", "snapshot changed")
+
+    h_section(mut h, "Removed-command regressions")
+    for cmd in ["ingest", "sync-inbox", "cleanup", "reseed"] {
+        let (c, o, e) = h_run([cmd.clone()])
+        let combined = if e != "" { "$o$e" } else { o.clone() }
+        let needle = "ERROR: The '$cmd' command has been permanently removed"
+        h_check(mut h, c == 1 && combined.contains(needle), 101, "removed command '$cmd' fails with deprecation error", "code=$c out=$combined")
+    }
+    let (uc, uo, ue) = h_run(["bogus"])
+    let ucombined = if ue != "" { "$uo$ue" } else { uo.clone() }
+    h_check(mut h, uc == 1 && ucombined.contains("Unknown command: bogus"), 1, "unknown command exits 1", "code=$uc out=$ucombined")
+
+    h_section(mut h, "Deferred commands and shell-only probes")
+    for cmd in ["init", "new"] {
+        let (c, o, e) = h_run([cmd.clone()])
+        let combined = if e != "" { "$o$e" } else { o.clone() }
+        h_check(mut h, c == 1 && combined.contains("not implemented in rotkeeper-blood yet"), 1, "deferred command '$cmd' is explicit, not faked", "code=$c out=$combined")
+    }
+    h_deferred(mut h, "init and new", "issue #6 deferred upstream pending a comment-preserving pkg/yaml edit API")
+    for cmd in ["scan", "glue"] {
+        let (c, o, e) = h_run([cmd.clone()])
+        let combined = if e != "" { "$o$e" } else { o.clone() }
+        h_check(mut h, c == 1 && combined.contains("not implemented in rotkeeper-blood yet"), 1, "deferred command '$cmd' is explicit, not faked", "code=$c out=$combined")
+    }
+    h_deferred(mut h, "scan and glue", "issue #8 deferred upstream pending a comment-preserving pkg/yaml edit API")
+    for cmd in ["book", "dip", "autopsy", "showcase"] {
+        let (c, o, e) = h_run([cmd.clone()])
+        let combined = if e != "" { "$o$e" } else { o.clone() }
+        h_check(mut h, c == 1 && combined.contains("not implemented in rotkeeper-blood yet"), 1, "deferred command '$cmd' is explicit, not faked", "code=$c out=$combined")
+    }
+    h_deferred(mut h, "book, dip, autopsy, showcase", "issue #11 not implemented; DIP matrix, command index, sidecar and guide gates are reported as unsupported")
+    h_unsupported(mut h, "Oliver adapter contract probes", "native renderer has no external Oliver binary or subprocess; renderer selection and preflight checks are exercised natively")
+    h_unsupported(mut h, "Oliver setup installer regressions", "no Oliver dependency; setup.sh is shell-only")
+    h_unsupported(mut h, "Shell tool selection and JSON regressions", "native std.json replaces jq/gawk; no bawk/bjq selection")
+    h_unsupported(mut h, "Git probes", "pkg/git is read-only; status reports the Git section unsupported and bump --commit is unsupported")
+    h_unsupported(mut h, "Script audit, binder and archive sections", "shell-only probes; status reports script_health, rag_exports, releases and recent_tombs unsupported")
+    h_unsupported(mut h, "Raw HTML href rewriting", "native renderer preserves raw HTML hrefs; the reference harness rewrites raw HTML links (known Markdown raw-HTML gap)")
+}
+
+priv fn h_layout_matrix(mut h: Harness, tmp: str, style: str) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    h_section(mut h, "Layout $style")
+    let root = "$tmp/$style"
+    h_make_site(root, style)?
+    let l = layout(style)?
+    let (site_opt, load_err) = h_load(root, true, true, true)
+    h_check(mut h, site_opt.is_some(), 172, "$style site loads", load_err)
+    let .Some(s) = site_opt else { return }
+    h_check(mut h, s.dirs.content == l.content && s.dirs.themes == l.themes && s.dirs.assets == l.assets && s.dirs.output == l.output, 172, "$style layout paths match", "layout mismatch")
+    h_check(mut h, s.theme == "theme-test.html", 172, "$style default theme resolves", s.theme)
+    h_check(mut h, s.version == "0.10.0", 172, "$style version resolves", s.version)
+
+    let (pc, po, pe) = h_preflight(root, false)
+    h_check(mut h, pc == 0 && po.contains("Native preflight: PASS"), 1, "$style preflight passes", "code=$pc out=$po err=$pe")
+    let (pdc, pdo, pde) = h_preflight(root, true)
+    h_check(mut h, pdc == 0 && pdo.contains("DRY-RUN"), 1, "$style preflight --dry-run passes", "code=$pdc out=$pdo err=$pde")
+
+    let before = h_snapshot(root)?
+    let (rdc, rdo, rde) = h_render(s, [], true)
+    let after = h_snapshot(root)?
+    h_check(mut h, rdc == 0 && rdo.contains("[DRY-RUN]") && h_snap_equal(before, after) && !h_exists(root, l.output)?, 153, "$style render --dry-run is non-mutating", "code=$rdc out=$rdo err=$rde")
+    let (rc, ro, re) = h_render(s, [], false)
+    h_check(mut h, rc == 0, 1, "$style render succeeds", "code=$rc out=$ro err=$re")
+    h_check(mut h, h_exists(root, "${l.output}/index.html")? && h_exists(root, "${l.output}/guide.html")? && h_exists(root, "${l.output}/docs/index.html")? && h_exists(root, "${l.output}/help/index.html")? && h_exists(root, "${l.output}/field-station/rain.html")?, 1, "$style rendered pages exist", "missing page")
+    let index_html = h_read(root, "${l.output}/index.html")?
+    h_check(mut h, index_html.contains("A &amp; B") && index_html.contains("<mark>") && !index_html.contains("%%private%%") && !index_html.contains("private"), 1, "$style soul title, highlight and private comment handling", "index body mismatch")
+    let ugly_html = h_read(root, "${l.output}/ugly-edge-case.html")?
+    h_check(mut h, ugly_html.contains("href=\"guide.html\"") && ugly_html.contains("href=\"guide.html#section-1\"") && ugly_html.contains("href=\"guide.html?v=123#fragment\"") && ugly_html.contains("href=\"https://example.com/docs.md\"") && ugly_html.contains("href=\"mailto:necromancer@example.com\"") && !ugly_html.contains("href=\"%3C") && !ugly_html.contains("href=\"<"), 1, "$style link rewriting", "ugly edge case mismatch")
+    h_check(mut h, h_exists(root, "${l.output}/.rotkeeper-generated")? && h_exists(root, "${l.output}/assets/nested/blob.bin")? && !h_exists(root, "${l.output}/assets/.DS_Store")?, 1, "$style output ownership and asset mirroring", "marker or asset mismatch")
+    let expected_ledger = h_ledger_text(root, l.assets)?
+    let manifest_text = h_read(root, "bones/asset-manifest.yaml")?
+    h_check(mut h, manifest_text == expected_ledger, 1, "$style asset ledger matches", "ledger mismatch")
+    let page_manifest = h_read(root, "bones/manifest.txt")?
+    h_check(mut h, page_manifest.contains("${l.output}/index.html") && page_manifest.contains("${l.output}/docs/index.html"), 1, "$style page manifest records selected pages", page_manifest)
+
+    let (rc2, ro2, re2) = h_render(s, [], false)
+    h_check(mut h, rc2 == 0 && h_read(root, "bones/manifest.txt")? == page_manifest, 1, "$style repeated render is idempotent", "code=$rc2 err=$re2")
+
+    h_remove(root, "${l.content}/ugly-edge-case.md")?
+    let (rc3, ro3, re3) = h_render(s, [], false)
+    h_check(mut h, rc3 == 0 && !h_exists(root, "${l.output}/ugly-edge-case.html")? && !h_read(root, "bones/manifest.txt")?.contains("ugly-edge-case.html"), 154, "$style stale output pruned", "code=$rc3 err=$re3")
+
+    h_chmod(root, "${l.assets}/nested/blob.bin", 0o751)?
+    h_write(root, "${l.assets}/a.txt", "beta")?
+    let old_manifest = h_read(root, "bones/asset-manifest.yaml")?
+    let (ac, ao, ae) = h_assets(s, false)
+    let new_ledger = h_ledger_text(root, l.assets)?
+    let asset_stat = std.sys.Fs.stat(h_path(root, "${l.output}/assets/nested/blob.bin"))?
+    h_check(mut h, ac == 0 && h_read(root, "bones/asset-manifest.yaml")? == new_ledger && (asset_stat.mode.to_u32() & 0o777u32) == 0o751u32, 1, "$style assets updates ledger and preserves mode", "code=$ac err=$ae")
+    let archived = false
+    for entry in std.sys.Fs.list(h_path(root, "bones/archive"))? {
+        if entry.name.starts_with("asset-manifest-") && entry.name.ends_with(".yaml") {
+            if h_read(root, "bones/archive/${entry.name}")? == old_manifest { archived = true }
+        }
+    }
+    h_check(mut h, archived, 1, "$style assets rotates previous ledger into archive", "old manifest not archived")
+
+    let (sc, so, se) = h_status(s, false, false)
+    h_check(mut h, sc == 0 && so.contains("Version  : 0.10.0") && so.contains("[UNSUPPORTED] shell script audit") && so.contains("[unsupported: shell-only Git probe]") && so.contains("[UNSUPPORTED] archive scanning"), 1, "$style status human report and unsupported markers", "code=$sc err=$se")
+    let (ssc, sso, sse) = h_status(s, true, false)
+    h_check(mut h, ssc == 0 && sso.contains("rotkeeper 0.10.0") && sso.contains("[git unsupported]"), 1, "$style status --short", "code=$ssc out=$sso err=$sse")
+    let (sjc, sjo, sje) = h_status(s, false, true)
+    let sj = h_json_slice(sjo)
+    let sj_ok = try {
+        let c = std.json.Cursor.new(std.bytes.of_str(sj))
+        let v = c.field("environment")?.field("canonical_version")?.as_str()?
+        let md = c.field("content_pulse")?.field("total_md")?.as_u64()?
+        let git = c.field("environment")?.field("git_probe")?.field("status")?.as_str()?
+        let sh = c.field("script_health")?.field("status")?.as_str()?
+        let rag = c.field("rag_exports")?.field("status")?.as_str()?
+        let rel = c.field("releases")?.field("status")?.as_str()?
+        let tombs = c.field("recent_tombs")?.field("status")?.as_str()?
+        v == "0.10.0" && md >= 5u64 && git == "unsupported" && sh == "unsupported" && rag == "unsupported" && rel == "unsupported" && tombs == "unsupported"
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    h_check(mut h, sjc == 0 && sj_ok, 1, "$style status --json schema and unsupported sections", "code=$sjc out=$sjo err=$sje")
+
+    let (lc, lo, le) = h_links(s, ["links", "--json", "--dry-run"])
+    let lj = h_json_slice(lo)
+    let links_ok = try {
+        let c = std.json.Cursor.new(std.bytes.of_str(lj))
+        c.field("failures")?.as_u64()? == 0u64 && c.field("checked")?.as_u64()? > 0u64
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    h_check(mut h, lc == 0 && links_ok, 1, "$style links audit is clean", "code=$lc out=$lo err=$le")
+    let (lrc, lro, lre) = h_links(s, ["links", "--report", "bones/reports/links.md"])
+    h_check(mut h, lrc == 0 && h_exists(root, "bones/reports/links.md")?, 1, "$style links report written", "code=$lrc err=$lre")
+
+    let (ac2, ao2, ae2) = h_a11y(s, ["a11y", "--json", "--dry-run"])
+    let aj = h_json_slice(ao2)
+    let a11y_ok = try {
+        let c = std.json.Cursor.new(std.bytes.of_str(aj))
+        let fail = c.field("summary")?.field("fail")?.as_u64()?
+        let themes = c.field("themes")?
+        let it = themes
+        let found_test = false
+        let found_field = false
+        while it.next_elem()? is .Some(el) {
+            let css = el.field("css")?.as_str()?
+            let verdict = el.field("verdict")?.as_str()?
+            if css == "theme-test.css" && verdict == "PASS" { found_test = true }
+            if css == "theme-fieldnotes.css" && verdict == "PASS" { found_field = true }
+        }
+        fail == 0u64 && found_test && found_field
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    h_check(mut h, ac2 == 0 && a11y_ok, 1, "$style a11y audit passes", "code=$ac2 out=$ao2 err=$ae2")
+
+    h_pack_tests(mut h, root, style, s)?
+    h_release_tests(mut h, root, style, s)?
+    h_bump_tests(mut h, tmp, style)?
+    h_failure_paths(mut h, tmp, style)?
+
+}
+
+priv struct TarEntry {
+    priv path: str,
+    priv data: Vec<u8>,
+}
+
+priv fn h_sha256_file(root: str, rel: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(h_path(root, rel))?
+    std.enc.hex_32(std.crypto.sha256(bytes))
+}
+
+priv fn h_is_hex(s: str) -> bool {
+    if s.len() != 64u64 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+priv fn h_tar_entries(gz: Vec<u8>) -> (Vec<TarEntry>, bool) {
+    try {
+        let tar_bytes = std.compress.gzip.decompress(gz, 50_000_000u64)?
+        let r = tar.Reader.new()
+        r.push(tar_bytes)
+        r.finish()
+        let entries: Vec<TarEntry> = []
+        let current_path = ""
+        let current_data: Vec<u8> = []
+        let in_entry = false
+        loop {
+            match r.next()? {
+                .Entry { header } => {
+                    current_path = header.path.clone()
+                    current_data = []
+                    in_entry = true
+                },
+                .Data { at, len } => {
+                    let buf = r.buffer()
+                    for i in at..at + len { current_data.push(buf[i]) }
+                },
+                .EntryEnd => {
+                    if in_entry {
+                        entries.push(TarEntry { path: current_path.clone(), data: current_data.clone() })
+                        in_entry = false
+                    }
+                },
+                .End => break,
+                .NeedMore => break,
+            }
+        }
+        (entries, true)
+    } catch {
+        std.compress.gzip.Error.BadMagic => ([], false),
+        std.compress.gzip.Error.Corrupt => ([], false),
+        std.compress.gzip.Error.Truncated => ([], false),
+        std.compress.gzip.Error.ChecksumMismatch => ([], false),
+        std.compress.gzip.Error.OutputTooLarge => ([], false),
+        tar.Error.Truncated { .. } => ([], false),
+        tar.Error.Checksum { .. } => ([], false),
+        tar.Error.BadNumber { .. } => ([], false),
+        tar.Error.NumberOverflow { .. } => ([], false),
+        tar.Error.BadMagic { .. } => ([], false),
+        tar.Error.UnsupportedType { .. } => ([], false),
+        tar.Error.EntryOverrun { .. } => ([], false),
+        tar.Error.EntryUnderrun { .. } => ([], false),
+        tar.Error.TooLarge { .. } => ([], false),
+        tar.Error.PaxMalformed { .. } => ([], false),
+        tar.Error.PathRejected { .. } => ([], false),
+        tar.Error.LinkRejected { .. } => ([], false),
+        tar.Error.WrongState { .. } => ([], false),
+    }
+}
+
+priv fn h_tar_find(entries: Vec<TarEntry>, path: str) -> Option<Vec<u8>> {
+    for e in entries {
+        if e.path == path { return .Some(e.data.clone()) }
+    }
+    .None
+}
+
+priv fn h_tar_paths(entries: Vec<TarEntry>) -> Vec<str> {
+    let paths: Vec<str> = []
+    for e in entries { paths.push(e.path.clone()) }
+    paths
+}
+
+priv fn h_zip_paths(bytes: Vec<u8>) -> (Vec<str>, bool) {
+    try {
+        let archive = zip.Archive.from_bytes(bytes)?
+        let entries = zip.Archive.entries(archive)
+        let paths: Vec<str> = []
+        for e in entries { paths.push(e.path.clone()) }
+        let opts = zip.Options.default()
+        for i in 0..entries.len() {
+            let _ = zip.Archive.bytes_at(archive, i, opts)?
+        }
+        (paths, true)
+    } catch {
+        zip.Error.Truncated => ([], false),
+        zip.Error.Malformed => ([], false),
+        zip.Error.InvalidName { .. } => ([], false),
+        zip.Error.DuplicateEntry => ([], false),
+        zip.Error.Overlap => ([], false),
+        zip.Error.Unsupported { .. } => ([], false),
+        zip.Error.TooManyEntries { .. } => ([], false),
+        zip.Error.ArchiveTooLarge { .. } => ([], false),
+        zip.Error.EntryTooLarge { .. } => ([], false),
+        zip.Error.AggregateTooLarge { .. } => ([], false),
+        zip.Error.InflatedTooLarge { .. } => ([], false),
+        zip.Error.SizeMismatch => ([], false),
+        zip.Error.CrcMismatch => ([], false),
+        zip.Error.Missing => ([], false),
+    }
+}
+
+priv fn h_zip_read(bytes: Vec<u8>, path: str) -> Option<Vec<u8>> {
+    try {
+        let archive = zip.Archive.from_bytes(bytes)?
+        let opts = zip.Options.default()
+        let data = zip.Archive.bytes(archive, path, opts)?
+        Option.Some(data)
+    } catch {
+        zip.Error.Truncated => Option.None,
+        zip.Error.Malformed => Option.None,
+        zip.Error.InvalidName { .. } => Option.None,
+        zip.Error.DuplicateEntry => Option.None,
+        zip.Error.Overlap => Option.None,
+        zip.Error.Unsupported { .. } => Option.None,
+        zip.Error.TooManyEntries { .. } => Option.None,
+        zip.Error.ArchiveTooLarge { .. } => Option.None,
+        zip.Error.EntryTooLarge { .. } => Option.None,
+        zip.Error.AggregateTooLarge { .. } => Option.None,
+        zip.Error.InflatedTooLarge { .. } => Option.None,
+        zip.Error.SizeMismatch => Option.None,
+        zip.Error.CrcMismatch => Option.None,
+        zip.Error.Missing => Option.None,
+    }
+}
+
+priv fn h_archive_names(root: str, prefix: str, suffix: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    if !h_exists(root, "bones/archive")? { return names }
+    for entry in std.sys.Fs.list(h_path(root, "bones/archive"))? {
+        if entry.name.starts_with(prefix) && entry.name.ends_with(suffix) { names.push(entry.name.clone()) }
+    }
+    names.sort()
+    names
+}
+
+priv fn h_default_tombs(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for name in h_archive_names(root, "tomb-", ".tar.gz")? {
+        if !name.starts_with("tomb-content-") { out.push(name.clone()) }
+    }
+    out
+}
+
+priv fn h_manifest_last(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = h_read(root, "bones/manifest.txt")?
+    let last = ""
+    for line in text.split("\n") {
+        if line != "" { last = line.clone() }
+    }
+    last
+}
+
+priv fn h_manifest_line_ok(root: str, line: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let sep = line.find("  ") ?? line.len()
+    if sep >= line.len() { return false }
+    let rel = line[0..sep]
+    let digest = line[sep + 2..line.len()]
+    if !h_exists(root, rel)? { return false }
+    h_sha256_file(root, rel)? == digest
+}
+
+priv fn h_manifest_has(root: str, rel: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = h_read(root, "bones/manifest.txt")?
+    let prefix = "$rel  "
+    for line in text.split("\n") {
+        if line.starts_with(prefix) && h_manifest_line_ok(root, line)? { return true }
+    }
+    false
+}
+
+priv fn h_metadata_ok(meta_text: str, mode: str) -> bool {
+    try {
+        let c = std.json.Cursor.new(std.bytes.of_str(meta_text))
+        let m = c.field("mode")?.as_str()?
+        let sha = c.field("payload_sha256")?.as_str()?
+        let scope = c.field("payload_sha256_scope")?.as_str()?
+        let has_sha = c.get_field("sha256")? is .Some(_)
+        m == mode && h_is_hex(sha) && scope != "" && !has_sha
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+}
+
+priv fn h_export_ok(text: str) -> bool {
+    try {
+        let c = std.json.Cursor.new(std.bytes.of_str(text))
+        let first = c.index(0)?
+        first.get_field("absolute_path")? is .Some(_)
+            && first.get_field("relative_path")? is .Some(_)
+            && first.get_field("frontmatter")? is .Some(_)
+            && first.get_field("source_markdown")? is .Some(_)
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+}
+
+priv fn h_pack_tests(mut h: Harness, root: str, style: str, s: Site) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let l = layout(style)?
+    h_write(root, "${l.content}/notes_temp.md", "temp\n")?
+    let before = h_snapshot(root)?
+    let (dc, do, de) = h_pack(s, ["pack", "--dry-run"])
+    let after = h_snapshot(root)?
+    h_check(mut h, dc == 0 && do.contains("[DRY-RUN]") && h_snap_equal(before, after), 153, "$style pack --dry-run is non-mutating", "code=$dc out=$do err=$de")
+    let (pc, po, pe) = h_pack(s, ["pack"])
+    let tombs = h_default_tombs(root)?
+    h_check(mut h, pc == 0 && !tombs.is_empty(), 116, "$style pack creates a tomb archive", "code=$pc out=$po err=$pe")
+    let tomb = tombs.get(tombs.len() - 1) ?? ""
+    let tomb_rel = "bones/archive/$tomb"
+    let gz = std.sys.Fs.read(h_path(root, tomb_rel))?
+    let (entries, tar_ok) = h_tar_entries(gz)
+    let paths = h_tar_paths(entries)
+    let mut_meta = h_tar_find(entries, "metadata.json")
+    let meta_text = if mut_meta is .Some(bytes) { std.text.from_utf8(bytes) ?? "" } else { "" }
+    let mut_prefix_ok = true
+    for p in paths {
+        if p == "metadata.json" { continue }
+        if p != l.output && !p.starts_with("${l.output}/") { mut_prefix_ok = false }
+    }
+    h_check(mut h, tar_ok && mut_meta.is_some() && h_metadata_ok(meta_text, "default") && mut_prefix_ok, 117, "$style tomb archive integrity and metadata", "tar_ok=$tar_ok")
+    let exports = h_archive_names(root, "tomb-export-", ".json")?
+    let export_ok = if exports.is_empty() { false } else {
+        let name = exports.get(exports.len() - 1) ?? ""
+        h_export_ok(h_read(root, "bones/archive/$name")?)
+    }
+    h_check(mut h, export_ok, 115, "$style pack export JSON has required fields", "missing export")
+    h_check(mut h, h_manifest_has(root, "bones/archive/$tomb")?, 178, "$style pack ledger entry matches shipped archive", "missing or mismatched ledger entry")
+
+    let (cc, co, ce) = h_pack(s, ["pack", "--content"])
+    let contents = h_archive_names(root, "tomb-content-", ".tar.gz")?
+    let content_ok = if contents.is_empty() { false } else {
+        let name = contents.get(contents.len() - 1) ?? ""
+        let cgz = std.sys.Fs.read(h_path(root, "bones/archive/$name"))?
+        let (centries, cok) = h_tar_entries(cgz)
+        let cpaths = h_tar_paths(centries)
+        let good = cok
+        for p in cpaths {
+            if p != l.content && !p.starts_with("${l.content}/") { good = false }
+            if p == "${l.content}/help" || p.starts_with("${l.content}/help/") || p.ends_with("notes_temp.md") { good = false }
+        }
+        good
+    }
+    h_check(mut h, cc == 0 && content_ok, 1, "$style pack --content excludes help and temp files", "code=$cc err=$ce")
+
+    let (sc, so, se) = h_pack(s, ["pack", "--self"])
+    let selves = h_archive_names(root, "tombkit-", ".tar.gz")?
+    let self_ok = if selves.is_empty() { false } else {
+        let name = selves.get(selves.len() - 1) ?? ""
+        let sgz = std.sys.Fs.read(h_path(root, "bones/archive/$name"))?
+        let (sentries, sok) = h_tar_entries(sgz)
+        let smeta = h_tar_find(sentries, "metadata.json")
+        let smeta_text = if smeta is .Some(bytes) { std.text.from_utf8(bytes) ?? "" } else { "" }
+        sok && h_metadata_ok(smeta_text, "self") && h_manifest_has(root, "bones/archive/$name")?
+    }
+    h_check(mut h, sc == 0 && self_ok, 178, "$style pack --self ledger entry matches shipped archive", "code=$sc err=$se")
+
+    let _ = h_pack(s, ["pack"])
+    let _ = h_pack(s, ["pack"])
+    let all = h_default_tombs(root)?
+    let distinct = true
+    for i in 1..all.len() {
+        if all[i] == all[i - 1] { distinct = false }
+    }
+    h_check(mut h, all.len() >= 3u64 && distinct, 155, "$style consecutive pack runs produce unique names", "count=${all.len()}")
+}
+
+priv fn h_release_tests(mut h: Harness, root: str, style: str, s: Site) -> () needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let l = layout(style)?
+    h_write(root, "${l.output}/leak.html", "leak\n")?
+    h_write(root, "bones/logs/run.log", "log\n")?
+    h_write(root, "bones/tmp/stage/x", "tmp\n")?
+    h_write(root, "bones/archive/old.tar.gz", "old\n")?
+    h_write(root, "bones/reports/r.md", "report\n")?
+    h_write(root, "bones/book-reports/b.md", "book\n")?
+    h_write(root, "${l.content}/messages/m.md", "message\n")?
+    h_write(root, ".git/config", "[core]\n")?
+    h_write(root, ".github/workflow.yml", "name: ci\n")?
+    h_write(root, ".vscode/settings.json", "{}\n")?
+    h_write(root, ".freebuff/x", "x\n")?
+    h_write(root, "${l.content}/notes_temp.md", "temp\n")?
+    let (rc, ro, re) = h_release(s, ["release", "0.11.0"])
+    let zip_rel = "bones/archive/releases/rotkeeper-0.11.0.zip"
+    h_check(mut h, rc == 0 && h_exists(root, zip_rel)?, 99, "$style release creates canonical zip", "code=$rc out=$ro err=$re")
+    let releases: Vec<str> = []
+    if h_exists(root, "bones/archive/releases")? {
+        for entry in std.sys.Fs.list(h_path(root, "bones/archive/releases"))? { releases.push(entry.name.clone()) }
+    }
+    let canonical_only = true
+    for name in releases {
+        if name != "rotkeeper-0.11.0.zip" { canonical_only = false }
+    }
+    h_check(mut h, canonical_only, 100, "$style release leaves only the canonical zip", "extra release files")
+    let zip_bytes = std.sys.Fs.read(h_path(root, zip_rel))?
+    let (zpaths, zok) = h_zip_paths(zip_bytes)
+    let spine_ok = true
+    for req in ["rotkeeper/rotkeeper.sh", "rotkeeper/bones/config/rotkeeper.yaml", "rotkeeper/bones/config/version", "rotkeeper/bones/config/release-manifest.txt", "rotkeeper/bones/scripts/rc-utils.sh"] {
+        if !zpaths.contains(req) { spine_ok = false }
+    }
+    h_check(mut h, zok && spine_ok, 149, "$style release zip integrity and framework spine", "zip_ok=$zok")
+    let root_ok = true
+    let forbidden_ok = true
+    for p in zpaths {
+        if !p.starts_with("rotkeeper/") { root_ok = false }
+        if p.starts_with("rotkeeper/output/") || p.starts_with("rotkeeper/bones/logs/") || p.starts_with("rotkeeper/bones/tmp/") || p.starts_with("rotkeeper/bones/archive/") || p.starts_with("rotkeeper/bones/reports/") || p.starts_with("rotkeeper/bones/book-reports/") || p.starts_with("rotkeeper/${l.content}/messages/") || p.starts_with("rotkeeper/.git/") || p.starts_with("rotkeeper/.github/") || p.starts_with("rotkeeper/.vscode/") || p.starts_with("rotkeeper/.freebuff/") { forbidden_ok = false }
+        if p.ends_with(".DS_Store") || p.ends_with("_temp.md") || p.ends_with(".pem") || p.ends_with(".key") || p.ends_with(".env") { forbidden_ok = false }
+    }
+    h_check(mut h, root_ok, 150, "$style release entries stay under rotkeeper/", "entry outside root")
+    h_check(mut h, forbidden_ok, 151, "$style release excludes generated trees and forbidden artifacts", "forbidden entry shipped")
+    let manifest_entry = h_zip_read(zip_bytes, "rotkeeper/bones/config/release-manifest.txt")
+    let manifest_ok = if manifest_entry is .Some(bytes) {
+        let text = std.text.from_utf8(bytes) ?? ""
+        text.contains("version: 0.11.0") && text.contains("listed_entries:")
+    } else { false }
+    h_check(mut h, manifest_ok, 149, "$style release manifest records version and entries", "manifest missing")
+
+    let before = h_snapshot(root)?
+    let (drc, dro, dre) = h_release(s, ["release", "0.11.0", "--dry-run"])
+    let after = h_snapshot(root)?
+    h_check(mut h, drc == 0 && dro.contains("[DRY-RUN]") && h_snap_equal(before, after), 153, "$style release --dry-run is non-mutating", "code=$drc out=$dro err=$dre")
+
+    for bad in ["../evil", "1.2/../../x"] {
+        let (bc, bo, be) = h_release(s, ["release", bad.clone()])
+        h_check(mut h, bc == 1 && !h_exists(root, "bones/archive/releases/rotkeeper-$bad.zip")?, 1, "$style release rejects invalid version '$bad'", "code=$bc out=$bo err=$be")
+    }
+    std.sys.Fs.rename(h_path(root, "bones/scripts/rc-utils.sh"), h_path(root, "bones/scripts/rc-utils.sh.bak"))?
+    let (mc, mo, me) = h_release(s, ["release", "0.12.0"])
+    h_check(mut h, mc == 1 && !h_exists(root, "bones/archive/releases/rotkeeper-0.12.0.zip")?, 149, "$style release rejects missing framework spine", "code=$mc out=$mo err=$me")
+    std.sys.Fs.rename(h_path(root, "bones/scripts/rc-utils.sh.bak"), h_path(root, "bones/scripts/rc-utils.sh"))?
+    for secret in ["bones/secret.pem", "${l.content}/.env"] {
+        h_write(root, secret, "secret\n")?
+        let (sc, so, se) = h_release(s, ["release", "0.12.0"])
+        h_check(mut h, sc == 1 && !h_exists(root, "bones/archive/releases/rotkeeper-0.12.0.zip")?, 151, "$style release rejects forbidden artifact '$secret'", "code=$sc out=$so err=$se")
+        h_remove(root, secret)?
+    }
+    h_write(root, "unexpected.txt", "x\n")?
+    let (uc, uo, ue) = h_release(s, ["release", "0.12.0"])
+    h_check(mut h, uc == 1 && !h_exists(root, "bones/archive/releases/rotkeeper-0.12.0.zip")?, 150, "$style release rejects unexpected root entry", "code=$uc out=$uo err=$ue")
+    h_remove(root, "unexpected.txt")?
+}
+
+priv fn h_bump_tests(mut h: Harness, tmp: str, style: str) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let root = "$tmp/$style-bump"
+    h_make_site(root, style)?
+    let l = layout(style)?
+    let (site_opt, err) = h_load(root, true, true, true)
+    h_check(mut h, site_opt.is_some(), 172, "$style bump fixture loads", err)
+    let .Some(s) = site_opt else { return }
+    let (pc, po, pe) = h_bump(s, ["bump", "--patch", "-m", "Test patch"])
+    h_check(mut h, pc == 0 && h_read(root, "bones/config/version")? == "0.10.1\n" && h_read(root, "CHANGELOG.md")?.starts_with("# Changelog\n\n## [0.10.1] - ") && h_read(root, "${l.content}/docs/road-to-bones/index.md")?.contains("* `v0.10.1`"), 1, "$style bump --patch updates version, changelog and roadmap", "code=$pc out=$po err=$pe")
+    let (mc, mo, me) = h_bump(s, ["bump", "--minor", "-m", "Test minor"])
+    h_check(mut h, mc == 0 && h_read(root, "bones/config/version")? == "0.11.0\n", 1, "$style bump --minor", "code=$mc out=$mo err=$me")
+    let (jc, jo, je) = h_bump(s, ["bump", "--major", "-m", "Test major"])
+    h_check(mut h, jc == 0 && h_read(root, "bones/config/version")? == "1.0.0\n", 1, "$style bump --major", "code=$jc out=$jo err=$je")
+    let (tc, to, te) = h_bump(s, ["bump", "--to", "2.3.4", "-m", "Explicit"])
+    h_check(mut h, tc == 0 && h_read(root, "bones/config/version")? == "2.3.4\n", 1, "$style bump --to", "code=$tc out=$to err=$te")
+    let before = h_snapshot(root)?
+    let (dc, do, de) = h_bump(s, ["bump", "--patch", "-m", "Dry", "--dry-run"])
+    let after = h_snapshot(root)?
+    h_check(mut h, dc == 0 && h_snap_equal(before, after) && do.contains("Would inject into roadmap") && do.contains("Would prepend to CHANGELOG.md") && do.contains("Would write") && do.contains("Would commit changes with message: bump:"), 153, "$style bump --dry-run plan is non-mutating", "code=$dc out=$do err=$de")
+    let invalid: Vec<(Vec<str>, str)> = [
+        (["bump", "--patch"], "No update message"),
+        (["bump", "-m", "msg"], "Specify exactly one"),
+        (["bump", "--patch", "--minor", "-m", "msg"], "Specify exactly one"),
+        (["bump", "--to", "1.2", "-m", "msg"], "--to requires a semver-style version"),
+        (["bump", "--to", "2.3.4", "-m", "msg"], "equals current version"),
+        (["bump", "--bogus", "-m", "msg"], "Unknown flag"),
+        (["bump", "--to"], "--to requires an argument"),
+        (["bump", "--patch", "-m"], "--message requires an argument"),
+    ]
+    for pair in invalid {
+        let args = pair.0
+        let needle = pair.1
+        let (ic, io, ie) = h_bump(s, args)
+        h_check(mut h, ic == 1 && ie.contains(needle), 1, "$style bump rejects invalid input ($needle)", "code=$ic out=$io err=$ie")
+    }
+    let (cc, co, ce) = h_bump(s, ["bump", "--patch", "-m", "Commit", "--commit"])
+    h_check(mut h, cc == 1 && ce.contains("bump --commit is not supported in rotkeeper-blood yet"), 1, "$style bump --commit is explicit unsupported", "code=$cc out=$co err=$ce")
+
+    let no_anchor = "$tmp/$style-bump-no-anchor"
+    h_make_site(no_anchor, style)?
+    let roadmap_rel = "${l.content}/docs/road-to-bones/index.md"
+    h_write(no_anchor, roadmap_rel, h_read(no_anchor, roadmap_rel)?.replace("<!-- LIVING_BUILDLOG_START -->", "<!-- NOPE -->"))?
+    let (na_opt, na_err) = h_load(no_anchor, true, true, true)
+    if na_opt is .Some(nas) {
+        let (nac, nao, nae) = h_bump(nas, ["bump", "--patch", "-m", "No anchor"])
+        h_check(mut h, nac == 1 && nae.contains("Living Buildlog anchor"), 1, "$style bump rejects missing roadmap anchor", "code=$nac out=$nao err=$nae")
+    } else { h_check(mut h, false, 172, "$style bump no-anchor fixture loads", na_err) }
+    let no_header = "$tmp/$style-bump-no-header"
+    h_make_site(no_header, style)?
+    h_write(no_header, "CHANGELOG.md", "# Changelog\n")?
+    let (nh_opt, nh_err) = h_load(no_header, true, true, true)
+    if nh_opt is .Some(nhs) {
+        let (nhc, nho, nhe) = h_bump(nhs, ["bump", "--patch", "-m", "No header"])
+        h_check(mut h, nhc == 1 && nhe.contains("CHANGELOG release header"), 1, "$style bump rejects missing changelog header", "code=$nhc out=$nho err=$nhe")
+    } else { h_check(mut h, false, 172, "$style bump no-header fixture loads", nh_err) }
+    let bad_ver = "$tmp/$style-bump-bad-version"
+    h_make_site(bad_ver, style)?
+    h_write(bad_ver, "bones/config/version", "not-semver\n")?
+    let (bv_opt, bv_err) = h_load(bad_ver, true, true, true)
+    if bv_opt is .Some(bvs) {
+        let (bvc, bvo, bve) = h_bump(bvs, ["bump", "--patch", "-m", "Bad"])
+        h_check(mut h, bvc == 1 && bve.contains("Canonical version file"), 1, "$style bump rejects non-semver version", "code=$bvc out=$bvo err=$bve")
+    } else { h_check(mut h, false, 172, "$style bump bad-version fixture loads", bv_err) }
+    let missing = "$tmp/$style-bump-missing"
+    h_make_site(missing, style)?
+    h_remove(missing, roadmap_rel)?
+    h_remove(missing, "CHANGELOG.md")?
+    let (ms_opt, ms_err) = h_load(missing, true, true, true)
+    if ms_opt is .Some(mss) {
+        let (msc, mso, mse) = h_bump(mss, ["bump", "--patch", "-m", "Missing"])
+        h_check(mut h, msc == 0 && h_read(missing, "bones/config/version")? == "0.10.1\n" && !h_exists(missing, "CHANGELOG.md")? && !h_exists(missing, roadmap_rel)?, 1, "$style bump succeeds when roadmap and changelog are missing", "code=$msc out=$mso err=$mse")
+    } else { h_check(mut h, false, 172, "$style bump missing fixture loads", ms_err) }
+}
+
+priv fn h_paths_block(saved_root: str, style: str) -> str fails { Problem } {
+    let l = layout(style)?
+    let p = paths(l)
+    let out = "paths:\n"
+    out.push("  ROOT_DIR: \"$saved_root\"\n")
+    for key in required_path_keys() {
+        if key == "ROOT_DIR" { continue }
+        let part = p.get(key) ?? ""
+        out.push("  $key: \"$saved_root/$part\"\n")
+    }
+    out
+}
+
+priv fn h_failure_paths(mut h: Harness, tmp: str, style: str) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let l = layout(style)?
+    let base = "$tmp/$style-fail-base"
+    h_make_site(base, style)?
+    let (base_opt, base_err) = h_load(base, true, true, true)
+    h_check(mut h, base_opt.is_some(), 172, "$style failure base loads", base_err)
+    let .Some(base_s) = base_opt else { return }
+    let (rc, ro, re) = h_render(base_s, [], false)
+    h_check(mut h, rc == 0, 1, "$style failure base renders", "code=$rc err=$re")
+
+    let malformed = "$tmp/$style-fail-malformed"
+    h_copy_tree(base, malformed)?
+    h_write(malformed, "bones/config/rotkeeper.yaml", "paths: [unterminated\n")?
+    let (m_opt, m_err) = h_load(malformed, true, true, true)
+    h_check(mut h, m_opt.is_none() && m_err.contains("YAML configuration is malformed"), 172, "$style malformed YAML rejected", m_err)
+
+    let dup = "$tmp/$style-fail-duplicate"
+    h_copy_tree(base, dup)?
+    h_write(dup, "bones/config/rotkeeper.yaml", "project: A\nproject: B\n")?
+    let (d_opt, d_err) = h_load(dup, true, true, true)
+    h_check(mut h, d_opt.is_none() && d_err.contains("duplicate mapping key"), 172, "$style duplicate YAML keys rejected", d_err)
+
+    let base_cfg = h_read(base, "bones/config/rotkeeper.yaml")?
+    let valid = "$tmp/$style-fail-paths-valid"
+    h_copy_tree(base, valid)?
+    let valid_block = h_paths_block(valid, style)?
+    h_write(valid, "bones/config/rotkeeper.yaml", "$base_cfg$valid_block")?
+    let (v_opt, v_err) = h_load(valid, true, true, true)
+    h_check(mut h, v_opt.is_some(), 172, "$style valid path cache accepted", v_err)
+
+    let stale_block = h_paths_block("/other", style)?
+    let stale = "$tmp/$style-fail-paths-stale"
+    h_copy_tree(base, stale)?
+    h_write(stale, "bones/config/rotkeeper.yaml", "$base_cfg$stale_block")?
+    let (st_opt, st_err) = h_load(stale, true, true, true)
+    h_check(mut h, st_opt.is_none() && st_err.contains("relocation"), 172, "$style stale path cache rejected", st_err)
+
+    let extra = "$tmp/$style-fail-paths-extra"
+    h_copy_tree(base, extra)?
+    let extra_block = h_paths_block(extra, style)?
+    h_write(extra, "bones/config/rotkeeper.yaml", "$base_cfg$extra_block  PATH: \"/bin\"\n")?
+    let (ex_opt, ex_err) = h_load(extra, true, true, true)
+    h_check(mut h, ex_opt.is_none() && ex_err.contains("Unexpected key or non-path value"), 172, "$style extra path cache key rejected", ex_err)
+
+    let relative = "$tmp/$style-fail-paths-relative"
+    h_copy_tree(base, relative)?
+    let relative_block = h_paths_block(relative, style)?
+    h_write(relative, "bones/config/rotkeeper.yaml", "$base_cfg${relative_block.replace("CONTENT_DIR: \"$relative/${l.content}\"", "CONTENT_DIR: \"${l.content}\"")}")?
+    let (rel_opt, rel_err) = h_load(relative, true, true, true)
+    h_check(mut h, rel_opt.is_none() && rel_err.contains("not an absolute path"), 172, "$style relative path cache rejected", rel_err)
+
+    let escape = "$tmp/$style-fail-paths-escape"
+    h_copy_tree(base, escape)?
+    let escape_block = h_paths_block(escape, style)?
+    h_write(escape, "bones/config/rotkeeper.yaml", "$base_cfg${escape_block.replace("CONTENT_DIR: \"$escape/${l.content}\"", "CONTENT_DIR: \"/tmp\"")}")?
+    let (esc_opt, esc_err) = h_load(escape, true, true, true)
+    h_check(mut h, esc_opt.is_none() && esc_err.contains("escapes Root Dir"), 172, "$style escaping path cache rejected", esc_err)
+
+    let missing_key = "$tmp/$style-fail-paths-missing"
+    h_copy_tree(base, missing_key)?
+    let missing_block = h_paths_block(missing_key, style)?
+    h_write(missing_key, "bones/config/rotkeeper.yaml", "$base_cfg${missing_block.replace("  CONTENT_DIR: \"$missing_key/${l.content}\"\n", "")}")?
+    let (mk_opt, mk_err) = h_load(missing_key, true, true, true)
+    h_check(mut h, mk_opt.is_none() && mk_err.contains("Required env var not set"), 172, "$style missing path cache key rejected", mk_err)
+
+    let nonstring = "$tmp/$style-fail-paths-nonstring"
+    h_copy_tree(base, nonstring)?
+    let nonstring_block = h_paths_block(nonstring, style)?
+    h_write(nonstring, "bones/config/rotkeeper.yaml", "$base_cfg${nonstring_block.replace("  TMP_DIR: \"$nonstring/bones/tmp\"", "  TMP_DIR: [\"bones/tmp\"]")}")?
+    let (ns_opt, ns_err) = h_load(nonstring, true, true, true)
+    h_check(mut h, ns_opt.is_none() && ns_err.contains("Required env var not set"), 172, "$style non-string path cache value rejected", ns_err)
+
+    let layout_bad = "$tmp/$style-fail-paths-layout"
+    h_copy_tree(base, layout_bad)?
+    let layout_block = h_paths_block(layout_bad, style)?
+    let other_content = if style == "sterile" { "home/content" } else { "src/content" }
+    h_write(layout_bad, "bones/config/rotkeeper.yaml", "$base_cfg${layout_block.replace("CONTENT_DIR: \"$layout_bad/${l.content}\"", "CONTENT_DIR: \"$layout_bad/$other_content\"")}")?
+    let (lb_opt, lb_err) = h_load(layout_bad, true, true, true)
+    h_check(mut h, lb_opt.is_none() && lb_err.contains("layout mismatch"), 172, "$style mid-flight layout change rejected", lb_err)
+
+    for (label, block) in [("null", "paths: null\n"), ("list", "paths: [a, b]\n"), ("scalar", "paths: foo\n")] {
+        let dst = "$tmp/$style-fail-paths-$label"
+        h_copy_tree(base, dst)?
+        h_write(dst, "bones/config/rotkeeper.yaml", "$base_cfg$block")?
+        let (o, e) = h_load(dst, true, true, true)
+        h_check(mut h, o.is_none() && e.contains("Corrupted path cache"), 172, "$style $label path cache rejected", e)
+    }
+
+    for missing in [l.content.clone(), l.themes.clone(), l.assets.clone()] {
+        let dst = "$tmp/$style-fail-missing-${missing.replace("/", "-")}"
+        h_copy_tree(base, dst)?
+        h_remove(dst, missing.clone())?
+        let (o, e) = h_load(dst, true, true, true)
+        h_check(mut h, o.is_none() && e.contains("Runtime readiness failure"), 172, "$style missing directory '$missing' rejected", e)
+    }
+
+    let bad_layout = "$tmp/$style-fail-layout"
+    h_copy_tree(base, bad_layout)?
+    h_write(bad_layout, "bones/config/rotkeeper.yaml", "$base_cfg".replace("layout_style: $style", "layout_style: other"))?
+    let (bl_opt, bl_err) = h_load(bad_layout, true, true, true)
+    if style == "crypt" {
+        let normalized = if bl_opt is .Some(bls) { bls.dirs.style == "crypt" } else { false }
+        h_check(mut h, normalized, 172, "$style unknown layout_style falls back to crypt", bl_err)
+    } else {
+        h_check(mut h, bl_opt.is_none() && bl_err.contains("Runtime readiness failure"), 172, "$style unknown layout_style falls back and fails readiness", bl_err)
+    }
+
+    for (label, ext, needle) in [("unknown", "bogus", "unknown markdown_extensions"), ("obsidian", "obsidian", "preset rejected"), ("unsupported", "math", "unsupported markdown_extensions")] {
+        let dst = "$tmp/$style-fail-ext-$label"
+        h_copy_tree(base, dst)?
+        h_write(dst, "bones/config/rotkeeper.yaml", "$base_cfg".replace("markdown_extensions: [comments, highlights, callouts]", "markdown_extensions: [$ext]"))?
+        let (o, e) = h_load(dst, true, true, true)
+        h_check(mut h, o.is_none() && e.contains(needle), 172, "$style $label markdown extension rejected", e)
+        let (pc, po, pe) = h_preflight(dst, false)
+        h_check(mut h, pc == 1 && po.contains(needle), 1, "$style preflight rejects $label markdown extension", "code=$pc out=$po err=$pe")
+    }
+
+    for (label, key, value, needle) in [("textile", "input_format", "textile", "not supported by the native renderer"), ("xhtml", "render_profile", "xhtml", "not supported by the native renderer")] {
+        let dst = "$tmp/$style-fail-$label"
+        h_copy_tree(base, dst)?
+        let cfg = if key == "input_format" { "$base_cfg".replace("input_format: markdown", "input_format: $value") } else { "$base_cfg".replace("render_profile: html", "render_profile: $value") }
+        h_write(dst, "bones/config/rotkeeper.yaml", cfg)?
+        let (pc, po, pe) = h_preflight(dst, false)
+        h_check(mut h, pc == 1 && po.contains(needle), 1, "$style preflight rejects $label", "code=$pc out=$po err=$pe")
+        let (o, e) = h_load(dst, true, true, true)
+        if o is .Some(ds) {
+            let (rc, ro, re) = h_render(ds, [], false)
+            h_check(mut h, rc == 1 && re.contains(needle), 1, "$style render rejects $label", "code=$rc out=$ro err=$re")
+        } else { h_check(mut h, false, 172, "$style $label fixture loads", e) }
+    }
+
+    let unsafe = "$tmp/$style-fail-unsafe-template"
+    h_copy_tree(base, unsafe)?
+    h_write(unsafe, "${l.content}/index.md", "---\ntemplate: ../escape.html\n---\nattack\n")?
+    let (u_opt, u_err) = h_load(unsafe, true, true, true)
+    if u_opt is .Some(us) {
+        let (rc, ro, re) = h_render(us, [], false)
+        h_check(mut h, rc == 1 && re.contains("unsafe template path"), 1, "$style unsafe template path rejected", "code=$rc out=$ro err=$re")
+    } else { h_check(mut h, false, 172, "$style unsafe template fixture loads", u_err) }
+
+    let unclosed = "$tmp/$style-fail-unclosed-comment"
+    h_copy_tree(base, unclosed)?
+    h_write(unclosed, "${l.content}/index.md", "%%unclosed SECRET")?
+    let (uc_opt, uc_err) = h_load(unclosed, true, true, true)
+    if uc_opt is .Some(ucs) {
+        let (rc, ro, re) = h_render(ucs, [], false)
+        h_check(mut h, rc == 1 && re.contains("unclosed %% private comment") && !re.contains("SECRET"), 1, "$style unclosed private comment rejected without leaking", "code=$rc out=$ro err=$re")
+    } else { h_check(mut h, false, 172, "$style unclosed comment fixture loads", uc_err) }
+
+    let symlink_site = "$tmp/$style-fail-output-symlink"
+    h_copy_tree(base, symlink_site)?
+    let outside = "$tmp/$style-outside.txt"
+    h_write(tmp, "$style-outside.txt", "outside\n")?
+    h_remove(symlink_site, "${l.output}/index.html")?
+    std.sys.Fs.symlink(outside, h_path(symlink_site, "${l.output}/index.html"))?
+    let (sl_opt, sl_err) = h_load(symlink_site, true, true, true)
+    if sl_opt is .Some(sls) {
+        let (rc, ro, re) = h_render(sls, [], false)
+        h_check(mut h, rc == 1 && re.contains("refusing link or special file"), 1, "$style output symlink rejected", "code=$rc out=$ro err=$re")
+    } else { h_check(mut h, false, 172, "$style output symlink fixture loads", sl_err) }
+
+    let assets_illegal = "$tmp/$style-fail-assets-illegal"
+    h_copy_tree(base, assets_illegal)?
+    h_write(assets_illegal, "${l.assets}/bad name.txt", "x")?
+    let (ai_opt, ai_err) = h_load(assets_illegal, true, true, true)
+    if ai_opt is .Some(ais) {
+        let (ac, ao, ae) = h_assets(ais, false)
+        h_check(mut h, ac == 1 && ae.contains("illegal characters in asset path"), 1, "$style illegal asset path rejected", "code=$ac out=$ao err=$ae")
+    } else { h_check(mut h, false, 172, "$style illegal asset fixture loads", ai_err) }
+
+    let assets_link = "$tmp/$style-fail-assets-link"
+    h_copy_tree(base, assets_link)?
+    std.sys.Fs.symlink(outside, h_path(assets_link, "${l.assets}/evil-link"))?
+    let (al_opt, al_err) = h_load(assets_link, true, true, true)
+    if al_opt is .Some(als) {
+        let (ac, ao, ae) = h_assets(als, false)
+        h_check(mut h, ac == 1 && ae.contains("refusing link or special file"), 1, "$style asset symlink rejected", "code=$ac out=$ao err=$ae")
+    } else { h_check(mut h, false, 172, "$style asset symlink fixture loads", al_err) }
+
+    let (lrc, lro, lre) = h_links(base_s, ["links", "--root", "../outside"])
+    h_check(mut h, lrc == 1 && lre.contains("--root must resolve under OUTPUT_DIR"), 1, "$style links rejects root outside output", "code=$lrc out=$lro err=$lre")
+    let (arc, aro, are) = h_a11y(base_s, ["a11y", "--css-dir", "../outside"])
+    h_check(mut h, arc == 1 && are.contains("--css-dir must resolve under ASSETS_DIR"), 1, "$style a11y rejects css dir outside assets", "code=$arc out=$aro err=$are")
+
+    let guide_rel = "${l.output}/guide.html"
+    let guide_orig = h_read(base, guide_rel)?
+    h_write(base, guide_rel, "$guide_orig<a href=\"#missing-anchor\">Broken</a>\n")?
+    let (blc, blo, ble) = h_links(base_s, ["links", "--json", "--dry-run"])
+    let bl_ok = try {
+        let c = std.json.Cursor.new(std.bytes.of_str(h_json_slice(blo)))
+        c.field("failures")?.as_u64()? > 0u64
+    } catch { std.json.Bad { .. } => false }
+    h_check(mut h, blc == 1 && bl_ok, 1, "$style links detects broken anchor", "code=$blc out=$blo err=$ble")
+    h_write(base, guide_rel, "$guide_orig<img src=\"missing.png\">\n")?
+    let (bmc, bmo, bme) = h_links(base_s, ["links", "--json", "--dry-run"])
+    let bm_ok = try {
+        let c = std.json.Cursor.new(std.bytes.of_str(h_json_slice(bmo)))
+        c.field("failures")?.as_u64()? > 0u64
+    } catch { std.json.Bad { .. } => false }
+    h_check(mut h, bmc == 1 && bm_ok, 1, "$style links detects missing asset", "code=$bmc out=$bmo err=$bme")
+    h_write(base, guide_rel, guide_orig.clone())?
+
+    let css_rel = "${l.assets}/css/theme-test.css"
+    let css_orig = h_read(base, css_rel)?
+    h_write(base, css_rel, "$css_orig\n:root { --text-primary: #111111; --bg-color: #111111; }\n")?
+    let (bac, bao, bae) = h_a11y(base_s, ["a11y", "--json", "--dry-run"])
+    let ba_ok = try {
+        let c = std.json.Cursor.new(std.bytes.of_str(h_json_slice(bao)))
+        c.field("summary")?.field("fail")?.as_u64()? > 0u64
+    } catch { std.json.Bad { .. } => false }
+    h_check(mut h, bac == 1 && ba_ok, 1, "$style a11y detects contrast failure", "code=$bac out=$bao err=$bae")
+    h_write(base, css_rel, css_orig)?
+
+    let (ric, rio, rie) = h_run(["render", "--renderer", "invalid_choice"])
+    h_check(mut h, ric == 1 && rie.contains("Invalid renderer"), 102, "render rejects invalid renderer", "code=$ric out=$rio err=$rie")
+    let (rpc, rpo, rpe) = h_run(["render", "--renderer", "pandoc"])
+    h_check(mut h, rpc == 1 && rpe.contains("Pandoc renderer has been removed"), 133, "render rejects removed pandoc renderer", "code=$rpc out=$rpo err=$rpe")
+
+    let (mpc, mpo, mpe) = h_render(base_s, ["missing.md"], false)
+    h_check(mut h, mpc == 1 && mpe.contains("expected an existing Markdown path"), 1, "render rejects missing --page", "code=$mpc out=$mpo err=$mpe")
+    let (upc, upo, upe) = h_render(base_s, ["../escape.md"], false)
+    h_check(mut h, upc == 1 && upe.contains("expected an existing Markdown path"), 1, "render rejects unsafe --page", "code=$upc out=$upo err=$upe")
+
+    let collision = "$tmp/$style-fail-collision"
+    h_copy_tree(base, collision)?
+    h_write(collision, "${l.content}/collision.md", "# A\n")?
+    h_write(collision, "${l.content}/collision.textile", "h1. B\n")?
+    let (co_opt, co_err) = h_load(collision, true, true, true)
+    if co_opt is .Some(cos) {
+        let (rc, ro, re) = h_render(cos, [], false)
+        h_check(mut h, rc == 1 && re.contains("output collision"), 162, "$style source basename collision refused", "code=$rc out=$ro err=$re")
+    } else { h_check(mut h, false, 172, "$style collision fixture loads", co_err) }
+
+    let no_output = "$tmp/$style-fail-pack-no-output"
+    h_copy_tree(base, no_output)?
+    h_remove(no_output, l.output.clone())?
+    let (no_opt, no_err) = h_load(no_output, true, true, true)
+    if no_opt is .Some(nos) {
+        let (pc, po, pe) = h_pack(nos, ["pack"])
+        h_check(mut h, pc == 1 && pe.contains("No output directory to pack"), 1, "$style pack rejects missing output", "code=$pc out=$po err=$pe")
+    } else { h_check(mut h, false, 172, "$style pack no-output fixture loads", no_err) }
+    let no_self = "$tmp/$style-fail-pack-no-self"
+    h_copy_tree(base, no_self)?
+    h_remove(no_self, "rotkeeper.sh")?
+    let (ns_opt, ns_err) = h_load(no_self, true, true, true)
+    if ns_opt is .Some(nss) {
+        let (pc, po, pe) = h_pack(nss, ["pack", "--self"])
+        h_check(mut h, pc == 1 && pe.contains("rotkeeper.sh not found"), 1, "$style pack --self rejects missing dispatcher", "code=$pc out=$po err=$pe")
+    } else { h_check(mut h, false, 172, "$style pack no-self fixture loads", ns_err) }
+
+    let escape_ver = "$tmp/$style-fail-status-escape"
+    h_copy_tree(base, escape_ver)?
+    let probe_version = "0.0.0-\"probe\\x\""
+    h_write(escape_ver, "bones/config/version", "$probe_version\n")?
+    let (sv_opt, sv_err) = h_load(escape_ver, true, true, true)
+    if sv_opt is .Some(svs) {
+        let (sc, so, se) = h_status(svs, false, true)
+        let sv_ok = try {
+            let c = std.json.Cursor.new(std.bytes.of_str(h_json_slice(so)))
+            c.field("environment")?.field("canonical_version")?.as_str()? == probe_version
+        } catch { std.json.Bad { .. } => false }
+        h_check(mut h, sc == 0 && sv_ok, 1, "$style status --json escapes interpolated version", "code=$sc out=$so err=$se")
+    } else { h_check(mut h, false, 172, "$style status escape fixture loads", sv_err) }
+}
+
+priv fn h_tag_boundary(b: u8) -> bool {
+    b == '>' || b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '/'
+}
+
+priv fn h_count_tag(html: str, tag: str) -> u64 {
+    let low = lower(html)
+    let needle = "<$tag"
+    let count: u64 = 0
+    let pos: u64 = 0
+    while pos < low.len() {
+        let found = low.find_from(needle, pos) ?? low.len()
+        if found >= low.len() { break }
+        let after = found + needle.len()
+        if after >= low.len() || h_tag_boundary(low.byte(after)) { count += 1 }
+        pos = found + 1
+    }
+    count
+}
+
+priv fn h_attr(tag: str, name: str) -> Option<str> {
+    let low = lower(tag)
+    let lname = lower(name)
+    let pos: u64 = 0
+    while pos < low.len() {
+        let found = low.find_from(lname, pos) ?? low.len()
+        if found >= low.len() { return .None }
+        let before_ok = found == 0 || !(ascii_alnum(low.byte(found - 1)) || low.byte(found - 1) == '-' || low.byte(found - 1) == '_')
+        if !before_ok { pos = found + 1; continue }
+        let i = found + lname.len()
+        while i < low.len() && (low.byte(i) == ' ' || low.byte(i) == '\t' || low.byte(i) == '\n' || low.byte(i) == '\r') { i += 1 }
+        if i >= low.len() || low.byte(i) != '=' { pos = found + 1; continue }
+        i += 1
+        while i < low.len() && (low.byte(i) == ' ' || low.byte(i) == '\t' || low.byte(i) == '\n' || low.byte(i) == '\r') { i += 1 }
+        if i >= tag.len() { return .None }
+        let q = tag.byte(i)
+        if q != '"' && q != '\'' { return .None }
+        let start = i + 1
+        let end = if q == '"' { tag.find_from("\"", start) ?? tag.len() } else { tag.find_from("'", start) ?? tag.len() }
+        if end > tag.len() { return .None }
+        return .Some(tag[start..end].clone())
+    }
+    .None
+}
+
+priv fn h_css_links(html: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let low = lower(html)
+    let pos: u64 = 0
+    while pos < low.len() {
+        let found = low.find_from("<link", pos) ?? low.len()
+        if found >= low.len() { break }
+        let gt = low.find_from(">", found) ?? low.len()
+        if gt >= low.len() { break }
+        let tag = html[found..gt + 1]
+        let rel = h_attr(tag, "rel") ?? ""
+        if lower(rel).contains("stylesheet") {
+            if h_attr(tag, "href") is .Some(href) { out.push(href.clone()) }
+        }
+        pos = gt + 1
+    }
+    out
+}
+
+priv fn h_url_path(href: str) -> str {
+    let q = href.find("?") ?? href.len()
+    let h = href.find("#") ?? href.len()
+    let end = if q < h { q } else { h }
+    href[0..end].clone()
+}
+
+priv fn h_resolve_under(base_root: str, page_rel: str, href: str) -> Option<str> {
+    let path = h_url_path(href)
+    if path == "" || path.starts_with("//") || path.contains("://") { return .None }
+    let full = "$base_root/$page_rel"
+    let dir = std.path.parent(full) ?? base_root
+    let joined = std.path.join(dir, path)
+    let norm = std.path.normalize(joined)
+    let root_norm = std.path.normalize(base_root)
+    if norm == root_norm || norm.starts_with("$root_norm/") { return .Some(norm) }
+    .None
+}
+
+priv fn h_links_counts(text: str) -> (u64, u64) {
+    try {
+        let c = std.json.Cursor.new(std.bytes.of_str(h_json_slice(text)))
+        (c.field("failures")?.as_u64()?, c.field("checked")?.as_u64()?)
+    } catch {
+        std.json.Bad { .. } => (999u64, 0u64),
+    }
+}
+
+priv fn h_a11y_verdict_for(text: str, css: str) -> Option<str> {
+    try {
+        let c = std.json.Cursor.new(std.bytes.of_str(h_json_slice(text)))
+        let themes = c.field("themes")?
+        let it = themes
+        while it.next_elem()? is .Some(el) {
+            let name = el.field("css")?.as_str()?
+            if name == css { return .Some(el.field("verdict")?.as_str()?) }
+        }
+        .None
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+}
+
+priv fn h_sample_expected(name: str) -> Vec<str> {
+    if name == "index" { return ["ol", "blockquote", "h2"] }
+    if name == "edges" { return ["ol", "blockquote", "h2"] }
+    if name == "rain" { return ["table", "h2"] }
+    if name == "notebook" { return ["pre", "code", "h2"] }
+    ["h2"]
+}
+
+priv fn h_site_gate_check(root: str, style: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let findings: Vec<str> = []
+    let l = layout(style) catch { Problem { .. } => return ["Gate structure failed: invalid layout"] }
+    let (site_opt, err) = h_load(root, true, true, true)
+    let .Some(s) = site_opt else { return ["Gate structure failed: site load: $err"] }
+    let (lc, lo, le) = h_links(s, ["links", "--json", "--dry-run"])
+    let (lfail, lchecked) = h_links_counts(lo)
+    if lc != 0 || lfail != 0u64 || lchecked == 0u64 {
+        findings.push("Gate links failed: code=$lc failures=$lfail checked=$lchecked err=$le")
+    }
+    let (ac, ao, ae) = h_a11y(s, ["a11y", "--json", "--dry-run"])
+    let used_css: Set<str> = Set.new()
+    let output_root = "${s.root}/${l.output}"
+    for section in ["help", "docs"] {
+        let src_rel = "${l.content}/$section"
+        let out_rel = "${l.output}/$section"
+        let sources: Vec<str> = []
+        if h_exists(root, src_rel)? { h_walk(root, src_rel, mut sources)? }
+        let rendered: Vec<str> = []
+        if h_exists(root, out_rel)? { h_walk(root, out_rel, mut rendered)? }
+        let mut_sources = 0u64
+        for src in sources {
+            if !src.ends_with(".md") { continue }
+            mut_sources += 1
+            let rel = src[src_rel.len() + 1..src.len()]
+            let page = "${l.output}/$section/${rel[0..rel.len() - 3].clone()}.html"
+            if !h_exists(root, page)? { findings.push("Gate structure failed: unrendered source: $section/$rel") }
+        }
+        let mut_rendered = 0u64
+        for page in rendered {
+            if !page.ends_with(".html") { continue }
+            mut_rendered += 1
+            let rel = page[l.output.len() + 1..page.len()]
+            let html = h_read(root, page)?
+            let h1 = h_count_tag(html, "h1")
+            let nav = h_count_tag(html, "nav")
+            if h1 != 1u64 || nav == 0u64 { findings.push("Gate structure failed: $rel: H1=$h1, nav=$nav") }
+            let text = plain(html)
+            if text.contains("Not found:") || text.contains("TODO:") || html.contains("T&#79;DO:") { findings.push("Gate placeholders failed: $rel") }
+            if text.contains("$$body$$") { findings.push("Gate structure failed: $rel: unexpanded body") }
+            let css = h_css_links(html)
+            if css.is_empty() { findings.push("Gate accessibility failed: $rel: no audited stylesheet") }
+            for href in css {
+                let resolved = h_resolve_under(output_root, rel, href)
+                if resolved is .Some(path) {
+                    if !h_exists(root, path[root.len() + 1..path.len()])? {
+                        findings.push("Gate accessibility failed: unverifiable stylesheet: $href")
+                    } else {
+                        let _ = used_css.insert(h_basename(path))
+                    }
+                } else {
+                    findings.push("Gate accessibility failed: unverifiable stylesheet: $href")
+                }
+            }
+        }
+        if mut_sources == 0u64 || mut_rendered == 0u64 { findings.push("Gate structure failed: missing $section area") }
+    }
+    for name in ["index", "edges", "rain", "notebook", "about"] {
+        let rel = "${l.output}/field-station/$name.html"
+        if !h_exists(root, rel)? {
+            findings.push("Gate sample failed: missing Field Station page: $name")
+            continue
+        }
+        let html = h_read(root, rel)?
+        let h1 = h_count_tag(html, "h1")
+        let nav = h_count_tag(html, "nav")
+        if h1 != 1u64 || nav == 0u64 { findings.push("Gate sample failed: $name: H1=$h1, nav=$nav") }
+        let css = h_css_links(html)
+        if !css.contains("../assets/css/theme-fieldnotes.css") { findings.push("Gate sample failed: $name: missing depth-relative Fieldnotes stylesheet") }
+        for tag in h_sample_expected(name) {
+            if h_count_tag(html, tag) == 0u64 { findings.push("Gate sample failed: $name: missing rendered elements: $tag") }
+        }
+        if plain(html).contains("$$body$$") { findings.push("Gate sample failed: $name: unexpanded body") }
+        let _ = used_css.insert("theme-fieldnotes.css")
+    }
+    for css in used_css.items_view() {
+        let verdict = h_a11y_verdict_for(ao, css.clone()) ?? "not audited"
+        if verdict != "PASS" { findings.push("Gate accessibility failed: $css: $verdict") }
+    }
+    if ac != 0 && findings.is_empty() { findings.push("Gate accessibility failed: audit returned $ac err=$ae") }
+    findings
+}
+
+priv fn h_skip_site_rel(rel: str) -> bool {
+    rel == ".git" || rel.starts_with(".git/") || rel == "output" || rel.starts_with("output/") || rel == "dist" || rel.starts_with("dist/") || rel == "bones/archive" || rel.starts_with("bones/archive/") || rel == "bones/reports" || rel.starts_with("bones/reports/") || rel == "bones/logs" || rel.starts_with("bones/logs/") || rel == "bones/tmp" || rel.starts_with("bones/tmp/") || rel == "bones/book-reports" || rel.starts_with("bones/book-reports/")
+}
+
+priv fn h_copy_site_tree(src: str, dst: str, rel: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dst)?
+    for entry in std.sys.Fs.list(src)? {
+        let child = if rel == "" { entry.name.clone() } else { "$rel/${entry.name}" }
+        if h_skip_site_rel(child) { continue }
+        let from = "$src/${entry.name}"
+        let to = "$dst/${entry.name}"
+        let st = std.sys.Fs.lstat(from)?
+        if st.kind == .Dir {
+            h_copy_site_tree(from, to, child)?
+        } else if st.kind == .File {
+            let bytes = std.sys.Fs.read(from)?
+            std.sys.Fs.write(to, bytes)?
+            let fd = std.sys.Fs.open(to, std.sys.OpenHow.ReadWrite)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.set_file_mode(fd, st.mode.to_u32() & 0o7777u32)?
+        }
+    }
+}
+
+priv fn h_site_gates(mut h: Harness, tmp: str, style: str) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    h_section(mut h, "Site gates ($style)")
+    let root = "$tmp/$style-site"
+    h_make_site(root, style)?
+    let l = layout(style)?
+    h_remove(root, "${l.content}/ugly-edge-case.md")?
+    let (site_opt, err) = h_load(root, true, true, true)
+    h_check(mut h, site_opt.is_some(), 172, "$style site fixture loads", err)
+    let .Some(s) = site_opt else { return }
+    let (rc, ro, re) = h_render(s, [], false)
+    h_check(mut h, rc == 0, 1, "$style site fixture renders", "code=$rc err=$re")
+    let findings = h_site_gate_check(root, style)?
+    h_check(mut h, findings.is_empty(), 171, "$style Help/Docs site gates pass", if findings.is_empty() { "" } else { findings.get(0) ?? "gate failure" })
+    h_unsupported(mut h, "DIP matrix, command index, sidecar and guide gates", "requires issue #11 (book, dip, autopsy, showcase); reported as unsupported rather than faked")
+
+    let docs_rel = "${l.output}/docs/index.html"
+    let help_rel = "${l.output}/help/index.html"
+    let sample_rel = "${l.output}/field-station/rain.html"
+    let css_rel = "${l.assets}/css/theme-test.css"
+    let docs_orig = h_read(root, docs_rel)?
+    let help_orig = h_read(root, help_rel)?
+    let sample_orig = h_read(root, sample_rel)?
+    let css_orig = h_read(root, css_rel)?
+    let faults: Vec<(str, str)> = [
+        ("placeholder-doc", "placeholders"),
+        ("placeholder-help", "placeholders"),
+        ("links", "links"),
+        ("links-cross-page", "links"),
+        ("assets", "links"),
+        ("accessibility", "accessibility"),
+        ("no-h1", "structure"),
+        ("two-h1", "structure"),
+        ("no-nav", "structure"),
+        ("missing-page", "structure"),
+        ("sample", "sample"),
+    ]
+    for pair in faults {
+        let fault = pair.0
+        let expected = pair.1
+        h_write(root, docs_rel, docs_orig)?
+        h_write(root, help_rel, help_orig)?
+        h_write(root, sample_rel, sample_orig)?
+        h_write(root, css_rel, css_orig)?
+        if fault == "placeholder-doc" {
+            h_write(root, docs_rel, "$docs_orig<code>TODO: regression</code>")?
+        } else if fault == "placeholder-help" {
+            h_write(root, help_rel, "$help_orig<p>Not found: regression</p>")?
+        } else if fault == "links" {
+            h_write(root, docs_rel, "$docs_orig<a href=\"#nonexistent-regression-anchor\">Broken</a>")?
+        } else if fault == "links-cross-page" {
+            h_write(root, docs_rel, "$docs_orig<a href=\"../help/index.html#nonexistent-regression-anchor\">Broken destination anchor</a>")?
+        } else if fault == "assets" {
+            h_write(root, docs_rel, "$docs_orig<link rel=\"stylesheet\" href=\"../assets/css/nonexistent-regression.css\">")?
+        } else if fault == "accessibility" {
+            h_write(root, css_rel, "$css_orig\n:root { --text-primary: #111111; --bg-color: #111111; }\n")?
+        } else if fault == "no-h1" {
+            h_write(root, docs_rel, docs_orig.replace("<h1>", "<span>").replace("</h1>", "</span>"))?
+        } else if fault == "two-h1" {
+            h_write(root, docs_rel, "$docs_orig<h1>Second title</h1>")?
+        } else if fault == "no-nav" {
+            h_write(root, docs_rel, docs_orig.replace("<nav", "<div").replace("</nav>", "</div>"))?
+        } else if fault == "missing-page" {
+            h_remove(root, docs_rel)?
+        } else if fault == "sample" {
+            h_write(root, sample_rel, sample_orig.replace("<table", "<div").replace("</table>", "</div>"))?
+        }
+        let bad = h_site_gate_check(root, style)?
+        let mut_matched = false
+        let needle = "Gate $expected failed:"
+        for f in bad {
+            if f.starts_with(needle) { mut_matched = true }
+        }
+        h_check(mut h, mut_matched, 171, "$style $fault rejected by $expected gate", if bad.is_empty() { "gate accepted fault" } else { bad.get(0) ?? "wrong gate" })
+    }
+    h_write(root, docs_rel, docs_orig)?
+    h_write(root, help_rel, help_orig)?
+    h_write(root, sample_rel, sample_orig)?
+    h_write(root, css_rel, css_orig)?
+    let restored = h_site_gate_check(root, style)?
+    h_check(mut h, restored.is_empty(), 171, "$style site gates pass after restoring fixtures", if restored.is_empty() { "" } else { restored.get(0) ?? "gate failure" })
+    h_unsupported(mut h, "DIP negative regressions (commands, reference, manual-index, sidecars, orphan, guides, degraded)", "require issue #11 DIP matrix and command-reference generation")
+}
+
+priv fn harness_dry_run() -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let out = "======================================================================\n"
+    out.push("--- Regression tests for legacy rituals (ingest, sync-inbox, cleanup, reseed) ---\n")
+    let failed = false
+    for cmd in ["ingest", "sync-inbox", "cleanup", "reseed"] {
+        let (code, stdout, stderr) = h_run([cmd.clone()])
+        let combined = if stderr != "" { "$stdout$stderr" } else { stdout.clone() }
+        let needle = "ERROR: The '$cmd' command has been permanently removed"
+        if code == 1 && combined.contains(needle) {
+            out.push("  🎉 Pass: Command '$cmd' correctly triggered deprecation error.\n")
+        } else {
+            out.push("❌ Assertion Failed: Command '$cmd' did not trigger the expected deprecation error.\n")
+            failed = true
+        }
+    }
+    if failed {
+        return Outcome { text: move out, code: 101 }
+    }
+    out.push("✅ ALL REGRESSION ASSERTIONS COMPLETED SUCCESSFULLY.\n")
+    Outcome { text: move out, code: 0 }
+}
+
+priv fn harness_full() -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let tmp = std.r#test.TempDir.with_prefix("rk-harness")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let base = std.r#test.TempDir.path(tmp)
+    let h = Harness.new()
+    h_section(mut h, "Rotkeeper Blood native harness")
+    h_contract(mut h, base)?
+    for style in ["crypt", "busy", "sterile"] {
+        h_layout_matrix(mut h, base, style)?
+    }
+    for style in ["crypt", "busy", "sterile"] {
+        h_site_gates(mut h, base, style)?
+    }
+    h_section(mut h, "Summary")
+    h.out.push("  Passed: ${h.passed}, failed: ${h.failures.len()}\n")
+    if h.failures.is_empty() {
+        h.out.push("✓ Test harness complete — 3/3 layouts + contract/regression suites passed\n")
+        return Outcome { text: move h.out, code: 0 }
+    }
+    for f in h.failures { h.out.push("  FAIL: $f\n") }
+    Outcome { text: move h.out, code: h.code }
+}
+
+priv fn harness_site(root: str) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let tmp = std.r#test.TempDir.with_prefix("rk-site")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let base = std.r#test.TempDir.path(tmp)
+    let h = Harness.new()
+    h_section(mut h, "Site gates (disposable export)")
+    let before = h_snapshot(root)?
+    let copy = "$base/site"
+    h_copy_site_tree(root, copy, "")?
+    let (site_opt, err) = h_load(copy, true, true, true)
+    h_check(mut h, site_opt.is_some(), 172, "disposable site export loads", err)
+    let .Some(s) = site_opt else {
+        h.out.push("  Passed: ${h.passed}, failed: ${h.failures.len()}\n")
+        return Outcome { text: move h.out, code: h.code }
+    }
+    let style = s.dirs.style.clone()
+    let (pc, po, pe) = h_preflight(copy, false)
+    h_check(mut h, pc == 0, 1, "site preflight passes", "code=$pc out=$po err=$pe")
+    h_unsupported(mut h, "book --fsbook, autopsy --all, dip", "requires issue #11; DIP-dependent site gates are reported as unsupported")
+    let (rc, ro, re) = h_render(s, [], false)
+    h_check(mut h, rc == 0, 1, "site render succeeds", "code=$rc err=$re")
+    if rc != 0 && re.contains("unsupported input") {
+        h_unsupported(mut h, "non-Markdown sources", "native renderer supports Markdown only; --site requires a Markdown-only site")
+    }
+    if rc == 0 {
+        let findings = h_site_gate_check(copy, style)?
+        h_check(mut h, findings.is_empty(), 171, "Help/Docs site gates pass", if findings.is_empty() { "" } else { findings.get(0) ?? "gate failure" })
+        let (sc, so, se) = h_status(s, false, false)
+        h_check(mut h, sc == 0, 1, "site status report succeeds", "code=$sc err=$se")
+    }
+    let after = h_snapshot(root)?
+    h_check(mut h, h_snap_equal(before, after), 172, "disposable site export leaves the parent unchanged", "parent site changed")
+    h.out.push("  Passed: ${h.passed}, failed: ${h.failures.len()}\n")
+    if h.failures.is_empty() {
+        h.out.push("✓ Site gates passed on disposable export\n")
+        return Outcome { text: move h.out, code: 0 }
+    }
+    for f in h.failures { h.out.push("  FAIL: $f\n") }
+    Outcome { text: move h.out, code: h.code }
+}
+
+priv fn harness_command(cmd: str, args: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let dry = false
+    let site_mode = false
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--dry-run" { dry = true }
+        else if a == "--site" { site_mode = true }
+        else if a == "--verbose" || a == "--quiet" || a == "--debug" { }
+        else if a == "--help" || a == "-h" || a == "--version" || a == "-v" { }
+        else { fail error("Unknown option: $a") }
+        i += 1
+    }
+    if dry {
+        if site_mode { fail error("Use --site without other flags.") }
+        return harness_dry_run()
+    }
+    if site_mode {
+        if args.len() != 2 { fail error("Use --site without other flags.") }
+        let root = discover()?
+        return harness_site(root)?
+    }
+    let _ = cmd
+    harness_full()?
+}

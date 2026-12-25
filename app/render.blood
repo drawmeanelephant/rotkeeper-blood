@@ -111,6 +111,8 @@ priv fn source_stem(name: str) -> str {
 }
 
 priv fn render(s: Site, selection: Vec<str>, dry: bool, verbose: bool) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    if s.format != "markdown" { fail error("input_format '${s.format_raw}' is not supported by the native renderer (only markdown)") }
+    if s.profile != "html" { fail error("render_profile '${s.profile_raw}' is not supported by the native renderer (only html)") }
     let l = s.dirs
     let base = "${s.root}/${l.content}"
     let sources = files(base)?
