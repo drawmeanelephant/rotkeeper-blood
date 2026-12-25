@@ -142,11 +142,11 @@ Observed on macOS arm64 (Zune 16GB, Darwin arm64, Blood 0.0.19 `#54f5e63e`, std 
 
 ### Supported targets
 
-| Target | Blood support | CI job | Local verification |
+| Target | Blood support | CI job | Verification |
 |---|---|---|---|
-| macOS 15+ arm64 | Supported | `macos-15` (required) | All gates, benchmarks and reproducibility below. |
-| Linux x86-64-v3 | Supported (glibc 2.27+) | `ubuntu-latest` (required) | CI only; no Linux host in this workspace. |
-| Linux arm64 | Supported (optional) | `ubuntu-24.04-arm` (optional, non-blocking) | CI only. |
+| macOS 15+ arm64 | Supported | `macos-15` (required) | Local gates, benchmarks and reproducibility below; CI job passed. |
+| Linux x86-64-v3 | Supported (glibc 2.27+) | `ubuntu-latest` (required) | CI job passed: test, check, integration, reproduce, benchmark. |
+| Linux arm64 | Supported (optional) | `ubuntu-24.04-arm` (optional, non-blocking) | CI job passed: test, check, integration, reproduce, benchmark. |
 | Windows x86-64-v3 | Experimental upstream | None | Not a release target. |
 
 CI installs the pinned Blood 0.0.19 archive for each target with SHA-256 verification (`macos-arm64` `7cbb55da…`, `linux-x86_64` `1ed9c1a2…`, `linux-arm64` `248d179c…`), fetches the pinned Blood sources and reference site, then runs `make test`, `make check`, `make integration`, `make reproduce` and `make benchmark`. Linux jobs install Clang 16+ if needed. The macOS arm64 runner is capacity-constrained; Linux x86-64-v3 is the reliable CI target.
@@ -180,20 +180,41 @@ Documented in [README.md](README.md#installation). `make install PREFIX=...` ins
 | packaging (`pack`, site archive) | 0.044 s | 0.039–0.051 s | 26.92 MiB | 0 |
 | packaging (`release 0.10.0`, framework zip) | 0.038 s | 0.037–0.038 s | 19.05 MiB | 0 |
 
-Binary size: 3,525,964 bytes (3.36 MiB), SHA-256 `478ff04349d05e328e2d23f40c0d1daaff1c2c98e98f83a8dfebd0ac9720f4c8`. Linux binary sizes are recorded by the CI benchmark job on each target.
+Target binary sizes (two independent builds are byte-identical within each environment; the macOS CI runner uses a different Clang version than the local host, so its binary differs from the local one):
+
+| Target | Environment | Bytes | MiB | SHA-256 |
+|---|---|---|---|---|
+| macOS 15 arm64 | Local (Clang 21) | 3,525,964 | 3.36 | `478ff04349d05e328e2d23f40c0d1daaff1c2c98e98f83a8dfebd0ac9720f4c8` |
+| macOS 15 arm64 | CI `macos-15` | 3,646,588 | 3.48 | `c04c14d698baf9076aa83889c9906030b581d709ea1c9ef71d813e824c6b8d91` |
+| Linux x86-64-v3 | CI `ubuntu-latest` | 3,997,304 | 3.81 | `97c96ca2cca8057e60dc53642e7c230bc0986a64216cd4088fb971b161e514e0` |
+| Linux arm64 | CI `ubuntu-24.04-arm` | 3,488,624 | 3.33 | `b59efbc80bd4e0660a888025245067cee27362baaa46f6fa28c5281690eafa35` |
+
+Linux CI benchmark medians (shared runners, noisier than the local host; all commands 0 children, offline pass, reproducibility pass):
+
+| Benchmark | Linux x86-64-v3 | Linux arm64 |
+|---|---|---|
+| startup (`--version`) | 0.001 s / 4.08 MiB | 0.000 s / 3.12 MiB |
+| config (`preflight`) | 0.001 s / 5.05 MiB | 0.001 s / 4.18 MiB |
+| discovery (`status --json`) | 0.003 s / 4.98 MiB | 0.002 s / 4.18 MiB |
+| page (`render --page index.md`) | 0.012 s / 8.21 MiB | 0.007 s / 7.68 MiB |
+| site (clean `render`) | 0.059 s / 10.23 MiB | 0.036 s / 9.74 MiB |
+| incremental (unchanged) | 0.082 s / 10.30 MiB | 0.063 s / 9.75 MiB |
+| incremental (one page changed) | 0.081 s / 10.34 MiB | 0.064 s / 9.74 MiB |
+| packaging (`pack`) | 0.075 s / 27.84 MiB | 0.057 s / 27.43 MiB |
+| packaging (`release`) | 0.063 s / 18.97 MiB | 0.048 s / 18.12 MiB |
 
 Clean and incremental comparison: the unchanged repeat render produces an output tree identical to the clean build (and identical manifest and asset ledger). Changing one source page (`home/content/my-first-page.md`) and re-rendering changes only `output/my-first-page.html`; the manifest and ledger are unchanged. Incremental caching is not implemented, so both repeat renders re-render all 135 pages and take about the same time as a clean build. `pack` and `release` run on the built site; `pack` archives `output/` and `release` builds the framework zip.
 
 ### Offline operation, child processes and reproducibility
 
-- Offline: every benchmark and integration invocation runs with `PATH=/nonexistent`. A full render under `env -i PATH=/nonexistent` succeeds and produces the same 135 pages and 30 assets. On macOS, a full render under `sandbox-exec` denying `process-fork` and network access succeeds and produces an identical output tree.
-- Child processes: zero. `tests/benchmarks.py` compiles a C interposer that logs and fails `fork`, `vfork`, `posix_spawn`, `posix_spawnp`, `execve`, `execv`, `execvp`, `system` and `popen`; a probe program confirms the interposer catches `system` and `posix_spawn`, and every benchmark command records zero calls.
-- Two independent binary builds: `make reproduce` (`tests/reproducibility.py`) copies the tree into two fresh directories, runs `make build` in each with the pinned Blood sources, and compares SHA-256 and size. Both builds are 3,525,964 bytes with SHA-256 `478ff04349d05e328e2d23f40c0d1daaff1c2c98e98f83a8dfebd0ac9720f4c8`; the local binary matches. The built binary runs `--version` offline.
-- Two independent site builds: two fresh exports rendered in separate directories produce identical `output/` trees, `bones/manifest.txt` and `bones/asset-manifest.yaml` (timestamped `bones/reports/asset-report-*.yaml` names differ by design).
+- Offline: every benchmark and integration invocation runs with `PATH=/nonexistent`. A full render under `env -i PATH=/nonexistent` succeeds and produces the same 135 pages and 30 assets. On macOS, a full render under `sandbox-exec` denying `process-fork` and network access succeeds and produces an identical output tree. Linux CI jobs verify `PATH=/nonexistent` offline operation and zero child processes; `sandbox-exec` is macOS-only.
+- Child processes: zero. `tests/benchmarks.py` compiles a C interposer that logs and fails `fork`, `vfork`, `posix_spawn`, `posix_spawnp`, `execve`, `execv`, `execvp`, `system` and `popen`; a probe program confirms the interposer catches `system` and `posix_spawn`, and every benchmark command records zero calls on macOS (DYLD interposition) and Linux (LD_PRELOAD).
+- Two independent binary builds: `make reproduce` (`tests/reproducibility.py`) copies the tree into two fresh directories, runs `make build` in each with the pinned Blood sources, and compares SHA-256 and size. On macOS local both builds are 3,525,964 bytes with SHA-256 `478ff04349d05e328e2d23f40c0d1daaff1c2c98e98f83a8dfebd0ac9720f4c8`; the local binary matches. Linux x86-64-v3 and Linux arm64 CI jobs also report identical build pairs (`97c96ca2…` and `b59efbc8…`). The built binary runs `--version` offline.
+- Two independent site builds: two fresh exports rendered in separate directories produce identical `output/` trees, `bones/manifest.txt` and `bones/asset-manifest.yaml` (timestamped `bones/reports/asset-report-*.yaml` names differ by design). Verified on macOS and both Linux CI targets.
 
 ### Release gates
 
-`make test` (79 passed), `make check` (pass; lint advice only), `make integration` (all fixtures), `make differential` (renderer gate: 135/135 bodies, 135/135 full pages on equivalent inventory, 30/30 assets, 135/135 full-site pages against the 137-page reference, 19/19 wrappers, crypt/busy/sterile 31/31 assets + ledger/report/archive bytes, ownership fixture, navigation 14/14 and 1/1, Markdown 15/15 golden and 16/16 adversarial, template fixtures, status/preflight fixture, links/a11y fixture, pack/release/bump fixtures, harness fixture, docs-commands fixture, Textile fixtures, cooklang fixture, XHTML fixtures), `make reproduce` and `make benchmark` all pass on macOS arm64. Linux x86-64-v3 and optional Linux arm64 run the same gates in CI.
+`make test` (79 passed), `make check` (pass; lint advice only), `make integration` (all fixtures), `make differential` (renderer gate: 135/135 bodies, 135/135 full pages on equivalent inventory, 30/30 assets, 135/135 full-site pages against the 137-page reference, 19/19 wrappers, crypt/busy/sterile 31/31 assets + ledger/report/archive bytes, ownership fixture, navigation 14/14 and 1/1, Markdown 15/15 golden and 16/16 adversarial, template fixtures, status/preflight fixture, links/a11y fixture, pack/release/bump fixtures, harness fixture, docs-commands fixture, Textile fixtures, cooklang fixture, XHTML fixtures), `make reproduce` and `make benchmark` all pass on macOS arm64. Linux x86-64-v3 and optional Linux arm64 run the same gates in CI; both Linux jobs passed `make test`, `make check`, `make integration`, `make reproduce` and `make benchmark` (run 51848699435), and the macOS 15 arm64 CI job passed the same gates (run 51848450413).
 
 ## Remaining differences
 
