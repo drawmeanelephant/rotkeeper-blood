@@ -138,7 +138,7 @@ The reference inventory remains the comparison baseline. A feature can stay unsu
 
 ## Release readiness (issue #16)
 
-Observed on macOS arm64 (Zune 16GB, Darwin arm64, Blood 0.0.19 `#54f5e63e`, std store `#c0ae8ad1`, Clang 21) on 2026-12-25. CI extends the same gates to Linux x86-64-v3 and an optional Linux arm64 job; Windows remains experimental upstream and is not a release target.
+Observed on macOS arm64 (Zune 16GB, Darwin arm64, Blood 0.0.19 `#54f5e63e`, std store `#c0ae8ad1`, Clang 21) on 2026-12-25. The store vintage is platform-specific; `make prepare` checks the compiler version and revision (`blood 0.0.19 (#54f5e63e`) and accepts each target's own store vintage. CI extends the same gates to Linux x86-64-v3 and an optional Linux arm64 job; Windows remains experimental upstream and is not a release target.
 
 ### Supported targets
 
