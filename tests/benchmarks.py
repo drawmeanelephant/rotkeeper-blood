@@ -86,6 +86,29 @@ int main(void) {
 }
 """
 
+LAUNCHER_C = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    if (argc < 3) return 2;
+    const char *rssfile = argv[1];
+    pid_t pid = fork();
+    if (pid < 0) return 2;
+    if (pid == 0) { execv(argv[2], &argv[2]); _exit(127); }
+    int status = 0;
+    struct rusage ru;
+    if (wait4(pid, &status, 0, &ru) < 0) return 2;
+    FILE *f = fopen(rssfile, "w");
+    if (f) { fprintf(f, "%ld\n", (long)ru.ru_maxrss); fclose(f); }
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return 1;
+}
+"""
+
 
 def export_site(dest):
     dest.mkdir(parents=True)
@@ -133,7 +156,7 @@ def run_measured(args, cwd, env=None, capture=False):
     return {"elapsed": elapsed, "rss": rss, "code": proc.returncode, "stdout": stdout, "stderr": stderr}
 
 
-def measure(name, args, iterations, setup):
+def measure(name, args, iterations, setup, launcher=None):
     times, rss = [], []
     for _ in range(iterations):
         cwd = setup()
@@ -141,6 +164,9 @@ def measure(name, args, iterations, setup):
         assert result["code"] == 0, (name, result["code"])
         times.append(result["elapsed"])
         rss.append(result["rss"])
+    peak_rss = max(rss)
+    if launcher:
+        peak_rss = measure_rss(launcher, args, setup())
     return {
         "name": name,
         "args": list(args),
@@ -148,10 +174,36 @@ def measure(name, args, iterations, setup):
         "median_s": statistics.median(times),
         "min_s": min(times),
         "max_s": max(times),
-        "peak_rss_bytes": max(rss),
+        "peak_rss_bytes": peak_rss,
         "times_s": times,
         "rss_bytes": rss,
     }
+
+
+def build_launcher(root):
+    clang = shutil.which("clang")
+    if not clang:
+        return None
+    source = root / "launcher.c"
+    source.write_text(LAUNCHER_C)
+    launcher = root / "launcher"
+    subprocess.run([clang, "-O2", "-o", str(launcher), str(source)], check=True, capture_output=True)
+    return launcher
+
+
+def measure_rss(launcher, args, cwd):
+    with tempfile.NamedTemporaryFile(prefix="rotkeeper-rss-", delete=False) as handle:
+        rss_path = Path(handle.name)
+    try:
+        result = subprocess.run(
+            [str(launcher), str(rss_path), str(BINARY), *args],
+            cwd=cwd, env={"PATH": "/nonexistent"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        assert result.returncode == 0, (args, result.returncode)
+        value = int(rss_path.read_text().strip())
+    finally:
+        rss_path.unlink(missing_ok=True)
+    return value if sys.platform == "darwin" else value * 1024
 
 
 def build_interposer(root):
@@ -226,6 +278,7 @@ def main():
         root = Path(temp)
         template = export_site(root / "template")
         interposer = build_interposer(root)
+        launcher = build_launcher(root)
 
         def fresh(name):
             def setup():
@@ -246,12 +299,12 @@ def main():
         asset_count = len([p for p in (built / "output/assets").rglob("*") if p.is_file()])
 
         benchmarks = []
-        benchmarks.append(measure("startup (--version)", ["--version"], args.iterations, same(root)))
-        benchmarks.append(measure("config (preflight)", ["preflight"], args.iterations, fresh("config-site")))
-        benchmarks.append(measure("discovery (status --json)", ["status", "--json"], args.iterations, fresh("discovery-site")))
-        benchmarks.append(measure("page (render --page index.md)", ["render", "--page", "index.md"], args.iterations, fresh("page-site")))
-        benchmarks.append(measure("site (clean render)", ["render"], args.iterations, fresh("site-site")))
-        benchmarks.append(measure("incremental (unchanged)", ["render"], args.iterations, same(built)))
+        benchmarks.append(measure("startup (--version)", ["--version"], args.iterations, same(root), launcher))
+        benchmarks.append(measure("config (preflight)", ["preflight"], args.iterations, fresh("config-site"), launcher))
+        benchmarks.append(measure("discovery (status --json)", ["status", "--json"], args.iterations, fresh("discovery-site"), launcher))
+        benchmarks.append(measure("page (render --page index.md)", ["render", "--page", "index.md"], args.iterations, fresh("page-site"), launcher))
+        benchmarks.append(measure("site (clean render)", ["render"], args.iterations, fresh("site-site"), launcher))
+        benchmarks.append(measure("incremental (unchanged)", ["render"], args.iterations, same(built), launcher))
 
         changed_page = built / "home/content/my-first-page.md"
         original_page = changed_page.read_bytes()
@@ -260,7 +313,7 @@ def main():
             changed_page.write_bytes(original_page + b"\n\nIncremental benchmark probe.\n")
             return built
 
-        benchmarks.append(measure("incremental (one page changed)", ["render"], args.iterations, prepare_changed))
+        benchmarks.append(measure("incremental (one page changed)", ["render"], args.iterations, prepare_changed, launcher))
         changed_output = tree_digest(built / "output")
         changed_files = sorted(k for k in set(clean_output) | set(changed_output)
                                if clean_output.get(k) != changed_output.get(k))
@@ -275,7 +328,7 @@ def main():
                 path.unlink()
             return built
 
-        benchmarks.append(measure("packaging (pack)", ["pack"], args.iterations, prepare_pack))
+        benchmarks.append(measure("packaging (pack)", ["pack"], args.iterations, prepare_pack, launcher))
 
         def prepare_release():
             releases = built / "bones/archive/releases"
@@ -283,7 +336,7 @@ def main():
                 shutil.rmtree(releases)
             return built
 
-        benchmarks.append(measure("packaging (release)", ["release", "0.10.0"], args.iterations, prepare_release))
+        benchmarks.append(measure("packaging (release)", ["release", "0.10.0"], args.iterations, prepare_release, launcher))
 
         child_results = {}
         if interposer:
