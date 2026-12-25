@@ -19,7 +19,9 @@ priv fn top_help(version: str) -> str {
     out.push("  release     Package the canonical framework distribution zip\n")
     out.push("  bump        Record a microrelease update and synchronize version markers\n")
     out.push("  links       Audit rendered HTML links and local asset references\n")
-    out.push("  a11y        Audit theme accessibility: contrast, focus states, legibility\n\n")
+    out.push("  a11y        Audit theme accessibility: contrast, focus states, legibility\n")
+    out.push("  test        Run the integration test harness matrix (alias: smoke)\n")
+    out.push("  smoke       Alias for test\n\n")
     out.push("Examples:\n")
     out.push("  rotkeeper-blood preflight\n")
     out.push("  rotkeeper-blood status --short\n")
@@ -29,7 +31,9 @@ priv fn top_help(version: str) -> str {
     out.push("  rotkeeper-blood release 0.11.0 --dry-run\n")
     out.push("  rotkeeper-blood bump --patch -m \"Fix wrap bug\"\n")
     out.push("  rotkeeper-blood links --verbose\n")
-    out.push("  rotkeeper-blood a11y --json\n\n")
+    out.push("  rotkeeper-blood a11y --json\n")
+    out.push("  rotkeeper-blood test --dry-run\n")
+    out.push("  rotkeeper-blood test --site\n\n")
     out.push("Exit codes:\n  0    Success\n  1    Unknown command or ritual failure\n")
     out
 }
@@ -203,6 +207,16 @@ priv fn a11y_help(version: str) -> str {
     out
 }
 
+priv fn test_help(version: str) -> str {
+    let out = "rotkeeper-blood test — Integration test harness matrix (v$version)\n\n"
+    out.push("Usage:\n  rotkeeper-blood test|smoke [--dry-run | --site]\n\n")
+    out.push("Description:\n  Builds temporary crypt, busy, and sterile fixtures, runs the native\n  command matrix (preflight, render, assets, status, links, a11y, pack,\n  release, bump), verifies archive properties, stale-output pruning,\n  dry-run non-mutation, command contracts (--help/--version), removed-\n  command regressions, and enforces the Help/Docs site gates with negative\n  regressions. --site builds and checks a disposable export of the current\n  site; --dry-run runs only the removed-command regressions.\n\n")
+    out.push("Options:\n  --site         Build and enforce Help/Docs gates on a disposable site export\n  --dry-run      Run only the removed-command regression checks\n  --help, -h     Show help\n  --version, -v  Show version and quit\n\n")
+    out.push("Examples:\n  rotkeeper-blood test               # Full multi-layout harness matrix\n  rotkeeper-blood test --site        # Build/check a disposable site export\n  rotkeeper-blood test --dry-run     # Removed-command regressions only\n\n")
+    out.push("Exit codes:\n  0         All harness assertions passed\n  nonzero   A harness assertion failed (the code identifies the suite)\n")
+    out
+}
+
 priv fn command_help(cmd: str, version: str) -> str {
     if cmd == "status" { return status_help() }
     if cmd == "preflight" { return preflight_help(version) }
@@ -213,6 +227,7 @@ priv fn command_help(cmd: str, version: str) -> str {
     if cmd == "bump" { return bump_help(version) }
     if cmd == "links" { return links_help(version) }
     if cmd == "a11y" { return a11y_help(version) }
+    if cmd == "test" || cmd == "smoke" { return test_help(version) }
     top_help(version)
 }
 
@@ -250,8 +265,8 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sy
     if cmd == "reseed" {
         return Outcome { text: "ERROR: The 'reseed' command has been permanently removed. Rotkeeper initialization is now non-destructive and layout-driven.\n", code: 1 }
     }
-    if cmd != "status" && cmd != "preflight" && cmd != "render" && cmd != "assets" && cmd != "pack" && cmd != "release" && cmd != "bump" && cmd != "links" && cmd != "a11y" {
-        if cmd == "init" || cmd == "new" || cmd == "test" || cmd == "smoke" || cmd == "scan" || cmd == "autopsy" || cmd == "glue" || cmd == "showcase" || cmd == "dip" || cmd == "book" {
+    if cmd != "status" && cmd != "preflight" && cmd != "render" && cmd != "assets" && cmd != "pack" && cmd != "release" && cmd != "bump" && cmd != "links" && cmd != "a11y" && cmd != "test" && cmd != "smoke" {
+        if cmd == "init" || cmd == "new" || cmd == "scan" || cmd == "autopsy" || cmd == "glue" || cmd == "showcase" || cmd == "dip" || cmd == "book" {
             fail error("The '$cmd' command is not implemented in rotkeeper-blood yet.")
         }
         fail error("Unknown command: $cmd\n       Run: rotkeeper-blood help  (lists all commands)")
@@ -311,6 +326,9 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sy
             if lowered != "oliver" { fail error("Invalid renderer '$name'. Supported renderers: oliver") }
         }
         i += 1
+    }
+    if cmd == "test" || cmd == "smoke" {
+        return harness_command(cmd, args)?
     }
     let root = discover()?
     if cmd == "status" {

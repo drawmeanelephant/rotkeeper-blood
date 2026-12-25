@@ -1643,6 +1643,8 @@ def status_fixture(root):
     assert_snapshot("help/bump.txt", help_site, invoke(help_site, "bump", "--help").stdout)
     assert_snapshot("help/links.txt", help_site, invoke(help_site, "links", "--help").stdout)
     assert_snapshot("help/a11y.txt", help_site, invoke(help_site, "a11y", "--help").stdout)
+    assert_snapshot("help/test.txt", help_site, invoke(help_site, "test", "--help").stdout)
+    assert invoke(help_site, "smoke", "--help").stdout == invoke(help_site, "test", "--help").stdout
     assert invoke(help_site, "help").stdout == invoke(help_site, "--help").stdout
     assert invoke(help_site, "status", "--version").stdout == "rotkeeper-blood status v0.10.0\n"
     assert invoke(help_site, "pack", "--version").stdout == "rotkeeper-blood pack v0.10.0\n"
@@ -1650,6 +1652,8 @@ def status_fixture(root):
     assert invoke(help_site, "bump", "--version").stdout == "rotkeeper-blood bump v0.10.0\n"
     assert invoke(help_site, "links", "--version").stdout == "rotkeeper-blood links v0.10.0\n"
     assert invoke(help_site, "a11y", "--version").stdout == "rotkeeper-blood a11y v0.10.0\n"
+    assert invoke(help_site, "test", "--version").stdout == "rotkeeper-blood test v0.10.0\n"
+    assert invoke(help_site, "smoke", "--version").stdout == "rotkeeper-blood smoke v0.10.0\n"
     assert invoke(help_site, "links", "-v").stdout == "rotkeeper-blood links v0.10.0\n"
     assert invoke(help_site, "a11y", "-v").stdout == "rotkeeper-blood a11y v0.10.0\n"
     assert invoke(help_site, "links", "-h").stdout == invoke(help_site, "links", "--help").stdout
@@ -3118,6 +3122,129 @@ def bump_differential_fixture(root):
     print("bump differential fixture passed")
 
 
+def write_harness_site(site):
+    for rel in ["bones/config", "bones/meta", "bones/scripts", "bones/reports", "bones/archive",
+                "bones/logs", "bones/tmp", "bones/book-reports", "home/content/docs/road-to-bones",
+                "home/content/help", "home/content/field-station", "bones/templates",
+                "home/assets/css", "home/assets/nested"]:
+        (site / rel).mkdir(parents=True, exist_ok=True)
+    write_fixture_file(site / "bones/config/rotkeeper.yaml",
+        "project: \"Test Tomb\"\nauthor: \"Test Necromancer\"\ntitle: \"Test Tomb\"\n"
+        "layout_style: crypt\ninput_format: markdown\nrender_profile: html\n"
+        "markdown_extensions: [comments, highlights, callouts]\n"
+        "default_template: theme-test.html\n"
+        "theme_registry:\n  default: theme-test.html\n  test: theme-test.html\n  fieldnotes: theme-fieldnotes.html\n"
+        "navigation:\n  label: \"Primary Navigation\"\n  items:\n"
+        "    - label: \"Home\"\n      target: \"index.html\"\n"
+        "    - label: \"Docs\"\n      target: \"docs/index.html\"\n")
+    write_fixture_file(site / "bones/config/version", "0.10.0\n")
+    write_fixture_file(site / "CHANGELOG.md", "# Changelog\n\n## [0.10.0] - 2026-01-01\n\n- Initial\n")
+    write_fixture_file(site / "home/content/docs/road-to-bones/index.md",
+        "# Road to Bones\n\n<!-- LIVING_BUILDLOG_START -->\n* `v0.10.0` - (2026-01-01 00:00) - Initial\n")
+    template = ("<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>$title$</title>\n"
+                "<link rel=\"stylesheet\" href=\"$assets_root$css/theme-test.css\">\n</head>\n"
+                "<body class=\"rk-page\">\n<site-nav></site-nav>\n<h1>$title$</h1>\n$body$\n</body>\n</html>\n")
+    write_fixture_file(site / "bones/templates/theme-test.html", template)
+    write_fixture_file(site / "bones/templates/theme-fieldnotes.html",
+                       template.replace("theme-test.css", "theme-fieldnotes.css"))
+    css = (":root { --bg: #ffffff; --text: #000000; --muted: #000000; --accent: #000000; "
+           "--code-bg: #000000; --code-text: #ffffff; --surface: #f0f0f0; }\n"
+           ".btn:focus { outline: 2px solid #000; }\ntable { overflow-x: auto; } pre { overflow-x: auto; }\n")
+    write_fixture_file(site / "home/assets/css/theme-test.css", css)
+    write_fixture_file(site / "home/assets/css/theme-fieldnotes.css", css)
+    write_fixture_file(site / "home/content/index.md", "---\ntitle: Test Tomb\n---\n# Test Tomb\n\nWelcome.\n")
+    write_fixture_file(site / "home/content/guide.md",
+        "---\ntitle: Guide\n---\n# Guide\n\n<a id=\"section-1\"></a>\n<a id=\"fragment\"></a>\n## Section 1\n\nBack to [Home](index.md).\n")
+    write_fixture_file(site / "home/content/docs/index.md",
+        "---\ntitle: Docs\n---\n# Docs\n\nSee [Guide](guide.md).\n")
+    write_fixture_file(site / "home/content/docs/guide.md",
+        "---\ntitle: Docs Guide\n---\n# Docs Guide\n\n<a id=\"details\"></a>\n## Details\n\nSee [Docs](index.md) and [Help](../help/index.md).\n")
+    write_fixture_file(site / "home/content/help/index.md",
+        "---\ntitle: Help\n---\n# Help\n\nSee [Docs](../docs/index.md).\n")
+    write_fixture_file(site / "home/content/field-station/index.md",
+        "---\ntitle: The Field Station\ntemplate: theme-fieldnotes.html\n---\n## A little closer\n\n"
+        "<ol><li><a href=\"edges.html\">Edges</a></li></ol>\n\n> Quote.\n")
+    write_fixture_file(site / "home/content/field-station/edges.md",
+        "---\ntitle: Edges\ntemplate: theme-fieldnotes.html\n---\n## Edges\n\n> Quote.\n\n1. one\n2. two\n")
+    write_fixture_file(site / "home/content/field-station/rain.md",
+        "---\ntitle: Rain\ntemplate: theme-fieldnotes.html\n---\n## Rain\n\n| A | B |\n|---|---|\n| 1 | 2 |\n")
+    write_fixture_file(site / "home/content/field-station/notebook.md",
+        "---\ntitle: Notebook\ntemplate: theme-fieldnotes.html\n---\n## Notebook\n\n```text\ncode\n```\n")
+    write_fixture_file(site / "home/content/field-station/about.md",
+        "---\ntitle: About\ntemplate: theme-fieldnotes.html\n---\n## About\n\nText.\n")
+    write_fixture_file(site / "bones/meta/index.soul.md", "---\ntitle: 'A & B'\n---\n")
+    write_fixture_file(site / "rotkeeper.sh", "#!/usr/bin/env bash\necho rotkeeper\n", 0o755)
+    write_fixture_file(site / "bones/scripts/rc-utils.sh", "# rc-utils\n")
+    write_fixture_file(site / "bones/asset-manifest.yaml", "# assets: []\n")
+
+
+def harness_fixture(root):
+    site = root / "harness-site"
+    write_harness_site(site)
+    before = snapshot(site)
+    dry_test = invoke(site, "test", "--dry-run")
+    dry_smoke = invoke(site, "smoke", "--dry-run")
+    assert dry_test.stdout == dry_smoke.stdout
+    assert snapshot(site) == before
+    assert len(dry_test.stdout.strip().splitlines()) == 7
+    assert "Regression tests for legacy rituals" in dry_test.stdout
+    for cmd in ["ingest", "sync-inbox", "cleanup", "reseed"]:
+        assert f"Command '{cmd}' correctly triggered deprecation error" in dry_test.stdout
+    assert "Layout" not in dry_test.stdout and "Site gates" not in dry_test.stdout and "Command contract" not in dry_test.stdout
+
+    site_test = invoke(site, "test", "--site")
+    site_smoke = invoke(site, "smoke", "--site")
+    assert site_test.stdout == site_smoke.stdout
+    assert "Site gates passed on disposable export" in site_test.stdout
+    assert snapshot(site) == before
+    assert not (site / "output").exists()
+
+    docs = site / "home/content/docs/index.md"
+    docs_orig = docs.read_text()
+    docs.write_text(docs_orig + "\n[Broken](missing.md)\n")
+    bad = invoke(site, "test", "--site", expected=171)
+    assert "Gate links failed" in bad.stdout
+    docs.write_text(docs_orig)
+    invoke(site, "test", "--site")
+
+    textile = site / "home/content/extra.textile"
+    textile.write_text("h1. Extra\n")
+    unsupported = invoke(site, "test", "--site", expected=1)
+    assert "[UNSUPPORTED] non-Markdown sources" in unsupported.stdout
+    textile.unlink()
+
+    empty = root / "harness-empty"
+    empty.mkdir()
+    result = invoke(empty, "test", "--site", expected=1)
+    assert "no Rotkeeper site found" in result.stderr
+    result = invoke(site, "test", "--site", "--dry-run", expected=1)
+    assert "Use --site without other flags." in result.stderr
+    result = invoke(site, "test", "--bogus", expected=1)
+    assert "Unknown option: --bogus" in result.stderr
+
+    for cmd in ["test", "smoke"]:
+        help_out = invoke(site, cmd, "--help").stdout
+        assert "Integration test harness matrix" in help_out
+        ver_out = invoke(site, cmd, "--version").stdout
+        assert re.search(r"v\d+\.\d+\.\d+", ver_out)
+
+    full_test = invoke(root, "test")
+    full_smoke = invoke(root, "smoke")
+    assert full_test.stdout == full_smoke.stdout
+    out = full_test.stdout
+    for marker in [
+        "--- Layout crypt ---", "--- Layout busy ---", "--- Layout sterile ---",
+        "--- Site gates (crypt) ---", "--- Site gates (busy) ---", "--- Site gates (sterile) ---",
+        "[DEFERRED] init and new", "[DEFERRED] scan and glue",
+        "[UNSUPPORTED] Oliver adapter contract probes", "[UNSUPPORTED] Git probes",
+        "[UNSUPPORTED] DIP matrix, command index, sidecar and guide gates",
+        "Passed:", "failed: 0", "3/3 layouts",
+    ]:
+        assert marker in out, marker
+    assert "✗" not in out and "FAIL:" not in out
+    print("test and smoke harness fixture passed")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="rotkeeper-blood-") as temp:
         layouts(Path(temp))
@@ -3131,6 +3258,7 @@ if __name__ == "__main__":
         pack_fixture(Path(temp))
         release_fixture(Path(temp))
         bump_fixture(Path(temp))
+        harness_fixture(Path(temp))
         if os.getenv("DIFFERENTIAL") == "1":
             differential(Path(temp))
             assets_layouts(Path(temp))

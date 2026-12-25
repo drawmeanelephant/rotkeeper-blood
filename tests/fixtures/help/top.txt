@@ -13,6 +13,8 @@ Commands:
   bump        Record a microrelease update and synchronize version markers
   links       Audit rendered HTML links and local asset references
   a11y        Audit theme accessibility: contrast, focus states, legibility
+  test        Run the integration test harness matrix (alias: smoke)
+  smoke       Alias for test
 
 Examples:
   rotkeeper-blood preflight
@@ -24,6 +26,8 @@ Examples:
   rotkeeper-blood bump --patch -m "Fix wrap bug"
   rotkeeper-blood links --verbose
   rotkeeper-blood a11y --json
+  rotkeeper-blood test --dry-run
+  rotkeeper-blood test --site
 
 Exit codes:
   0    Success

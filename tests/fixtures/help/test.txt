@@ -1,0 +1,28 @@
+rotkeeper-blood test — Integration test harness matrix (v0.10.0)
+
+Usage:
+  rotkeeper-blood test|smoke [--dry-run | --site]
+
+Description:
+  Builds temporary crypt, busy, and sterile fixtures, runs the native
+  command matrix (preflight, render, assets, status, links, a11y, pack,
+  release, bump), verifies archive properties, stale-output pruning,
+  dry-run non-mutation, command contracts (--help/--version), removed-
+  command regressions, and enforces the Help/Docs site gates with negative
+  regressions. --site builds and checks a disposable export of the current
+  site; --dry-run runs only the removed-command regressions.
+
+Options:
+  --site         Build and enforce Help/Docs gates on a disposable site export
+  --dry-run      Run only the removed-command regression checks
+  --help, -h     Show help
+  --version, -v  Show version and quit
+
+Examples:
+  rotkeeper-blood test               # Full multi-layout harness matrix
+  rotkeeper-blood test --site        # Build/check a disposable site export
+  rotkeeper-blood test --dry-run     # Removed-command regressions only
+
+Exit codes:
+  0         All harness assertions passed
+  nonzero   A harness assertion failed (the code identifies the suite)
