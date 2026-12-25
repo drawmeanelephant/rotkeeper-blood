@@ -1,0 +1,23 @@
+rotkeeper-blood showcase — Generate showcase content for every HTML template (v0.10.0)
+
+Usage:
+  rotkeeper-blood showcase [options]
+
+Description:
+  Auto-scaffolds a test page per HTML template under
+  home/content/showcase/ and renders a gallery index, so every theme
+  has visible sample output.
+
+Options:
+  --dry-run        Preview generated showcase pages without writing
+  --verbose        Show detailed logs
+  --help, -h       Show this help message
+  --version, -v    Show script version and quit
+
+Examples:
+  rotkeeper-blood showcase --dry-run      # Preview gallery scaffolding
+  rotkeeper-blood showcase                # Generate showcase content
+
+Exit codes:
+  0    Success
+  1    Generation failure

@@ -1,0 +1,33 @@
+rotkeeper-blood dip — Document Improvement Project audit (v0.10.0)
+
+Usage:
+  rotkeeper-blood dip [options]
+
+Description:
+  Reports required-section state and TODO:/Not found: placeholders,
+  including Notes, plus sidecar coverage and unreachable sidecars.
+  Staleness uses git commit dates, never checkout times; shallow or
+  missing history is unknown. Missing help input is reported as degraded
+  (command references read static script help directly).
+  Bare dip-whitelist.txt paths protect docs from obsolete moves;
+  exempt: <core path> | <reason> skips reference generation and coverage.
+  Moves obsolete docs only with explicit ownership evidence.
+  Refreshes the marked command index from dispatcher source. Pages with
+  doc_type: guide and no target_file are preserved and reported separately.
+
+Options:
+  --dry-run      Preview actions without moving or writing docs
+  --verbose      Detailed output
+  --quiet        Suppress informational output
+  --json         Emit a machine-readable DIP matrix JSON on stdout
+  --help, -h     Show help
+  --version, -v  Show version and quit
+
+Examples:
+  rotkeeper-blood dip --dry-run     # Audit without moving or writing docs
+  rotkeeper-blood dip               # Full audit and matrix publication
+  rotkeeper-blood dip --json        # Machine-readable matrix output
+
+Exit codes:
+  0         Audit completed (findings live in the matrix report)
+  nonzero   Audit could not complete

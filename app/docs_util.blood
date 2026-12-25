@@ -1,0 +1,384 @@
+namespace rk
+
+priv fn docs_clock_log() -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let dt = std.time.local(std.time.Timestamp { ns: std.time.wall_ns() })?
+    std.time.format_civil(dt, "%Y-%m-%d %H:%M:%S")
+}
+
+priv fn docs_clock_date() -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let dt = std.time.local(std.time.Timestamp { ns: std.time.wall_ns() })?
+    std.time.format_civil(dt, "%Y-%m-%d")
+}
+
+priv fn docs_clock_datetime() -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let dt = std.time.local(std.time.Timestamp { ns: std.time.wall_ns() })?
+    std.time.format_civil(dt, "%Y-%m-%d %H:%M:%S")
+}
+
+priv fn docs_clock_utc_iso() -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let ts = std.time.Timestamp { ns: std.time.wall_ns() }
+    let dt = std.time.at_offset(ts, 0)
+    std.time.format_civil(dt, "%Y-%m-%dT%H:%M:%SZ")
+}
+
+priv fn docs_is_space_byte(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 11 || b == 12
+}
+
+priv fn docs_split_lines(text: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    if text.len() == 0 { return lines }
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == '\n' {
+            lines.push(text[start..i].clone())
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < text.len() { lines.push(text[start..text.len()].clone()) }
+    lines
+}
+
+priv fn docs_awk_print(text: str) -> str {
+    let lines = docs_split_lines(text)
+    let out = ""
+    for line in lines {
+        out.push(line)
+        out.push("\n")
+    }
+    out
+}
+
+priv fn docs_line_is_delim(line: str) -> bool {
+    if !line.starts_with("---") { return false }
+    for i in 3..line.len() {
+        if !docs_is_space_byte(line.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn docs_strip_frontmatter(text: str) -> str {
+    let lines = docs_split_lines(text)
+    let out = ""
+    let in_fm = false
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if i == 0 && docs_line_is_delim(line) {
+            in_fm = true
+            continue
+        }
+        if in_fm && docs_line_is_delim(line) {
+            in_fm = false
+            continue
+        }
+        if in_fm { continue }
+        out.push(line)
+        out.push("\n")
+    }
+    out
+}
+
+priv fn docs_trim_leading_ws(s: str) -> str {
+    let i: u64 = 0
+    while i < s.len() && docs_is_space_byte(s.byte(i)) { i += 1 }
+    s[i..s.len()].clone()
+}
+
+priv fn docs_trim_trailing_ws(s: str) -> str {
+    let end = s.len()
+    while end > 0 && docs_is_space_byte(s.byte(end - 1)) { end -= 1 }
+    s[0..end].clone()
+}
+
+priv fn docs_trim_ws(s: str) -> str {
+    docs_trim_trailing_ws(docs_trim_leading_ws(s))
+}
+
+priv fn docs_is_ws_only(s: str) -> bool {
+    for i in 0..s.len() {
+        if !docs_is_space_byte(s.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn docs_frontmatter_field(text: str, key: str) -> str {
+    let lines = docs_split_lines(text)
+    let in_fm = false
+    let prefix = "$key:"
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if i == 0 && docs_line_is_delim(line) {
+            in_fm = true
+            continue
+        }
+        if in_fm && docs_line_is_delim(line) { break }
+        if in_fm && line.starts_with(prefix) {
+            let rest = line[prefix.len()..line.len()].clone()
+            rest = docs_trim_leading_ws(rest)
+            if rest.len() > 0 && (rest.byte(0) == '"' || rest.byte(0) == '\'') {
+                rest = rest[1..rest.len()].clone()
+            }
+            if rest.len() > 0 && (rest.byte(rest.len() - 1) == '"' || rest.byte(rest.len() - 1) == '\'') {
+                rest = rest[0..rest.len() - 1].clone()
+            }
+            return docs_trim_trailing_ws(rest)
+        }
+    }
+    ""
+}
+
+priv fn docs_basename(path: str) -> str {
+    let pos = path.find_from("/", 0) catch { std.NotFound { .. } => return path.clone() }
+    let last: u64 = pos
+    let i = pos + 1
+    while i < path.len() {
+        if path.byte(i) == '/' { last = i }
+        i += 1
+    }
+    path[last + 1..path.len()].clone()
+}
+
+priv fn docs_dirname(path: str) -> str {
+    let end = path.len()
+    while end > 1 && path.byte(end - 1) == '/' { end -= 1 }
+    if end == 0 { return "." }
+    let trimmed = path[0..end].clone()
+    let last: Option<u64> = .None
+    for i in 0..trimmed.len() {
+        if trimmed.byte(i) == '/' { last = .Some(i) }
+    }
+    let .Some(pos) = last else { return "." }
+    if pos == 0 { return "/" }
+    let mut_end = pos
+    while mut_end > 1 && trimmed.byte(mut_end - 1) == '/' { mut_end -= 1 }
+    trimmed[0..mut_end].clone()
+}
+
+priv fn docs_base_no_ext(path: str) -> str {
+    let slash: Option<u64> = .None
+    for i in 0..path.len() {
+        if path.byte(i) == '/' { slash = .Some(i) }
+    }
+    let dir_part = if slash is .Some(pos) { path[0..pos].clone() } else { "." }
+    let file_part = if slash is .Some(pos) { path[pos + 1..path.len()].clone() } else { path.clone() }
+    let last_dot: Option<u64> = .None
+    for i in 0..file_part.len() {
+        if file_part.byte(i) == '.' { last_dot = .Some(i) }
+    }
+    let base = if file_part.starts_with(".") {
+        if last_dot is .Some(pos) && pos > 0 {
+            file_part[0..pos].clone()
+        } else {
+            file_part.clone()
+        }
+    } else if last_dot is .Some(pos) {
+        file_part[0..pos].clone()
+    } else {
+        file_part.clone()
+    }
+    if dir_part == "." { base } else { "$dir_part/$base" }
+}
+
+priv fn docs_strip_root(root: str, path: str) -> str {
+    let prefix = "$root/"
+    if path.starts_with(prefix) { return path[prefix.len()..path.len()].clone() }
+    path.clone()
+}
+
+priv fn docs_rel_path(root: str, path: str) -> str {
+    if path == root { return "." }
+    docs_strip_root(root, path)
+}
+
+priv fn docs_path_is_under(path: str, prefix: str) -> bool {
+    if prefix == "" { return false }
+    path == prefix || path.starts_with("$prefix/")
+}
+
+priv fn docs_canonical(path: str) -> Option<str> needs { std.sys.Fs } {
+    let c = audit_canonical(path)
+    if c is .Some(v) { return .Some(std.path.normalize(v)) }
+    .None
+}
+
+priv fn docs_path_stays_under(root: str, candidate: str) -> bool needs { std.sys.Fs } {
+    if candidate.starts_with("/") { return false }
+    for part in candidate.split("/") {
+        if part == ".." { return false }
+    }
+    let .Some(root_abs) = docs_canonical(root) else { return false }
+    let joined = if candidate == "" { root.clone() } else { "$root/$candidate" }
+    let .Some(cand_abs) = docs_canonical(joined) else { return false }
+    cand_abs == root_abs || cand_abs.starts_with("$root_abs/")
+}
+
+priv fn docs_read_text(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read_text(path) catch {
+        std.Malformed { .. } => {
+            let bytes = std.sys.Fs.read(path)?
+            std.text.from_utf8_lossy(bytes)
+        },
+        e => fail e,
+    }
+}
+
+priv fn docs_write_atomic(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent = std.path.parent(path) ?? ""
+    if parent != "" { std.sys.Fs.make_dir_all(parent)? }
+    std.sys.Fs.write_atomic(path, text)?
+}
+
+priv fn docs_walk_files(root: str, rel: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let base = if rel == "" { root.clone() } else { "$root/$rel" }
+    let entries = std.sys.Fs.list(base) catch { std.sys.IoError { .. } => return out }
+    for e in entries {
+        let child = if rel == "" { e.name.clone() } else { "$rel/${e.name}" }
+        if e.kind == .Dir {
+            let sub = docs_walk_files(root, child)
+            for p in sub { out.push(p.clone()) }
+        } else if e.kind == .File {
+            out.push(child)
+        }
+    }
+    out
+}
+
+priv fn docs_find_ext(root: str, rel: str, exts: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let all = docs_walk_files(root, rel)
+    let out: Vec<str> = []
+    for p in all {
+        let matched = false
+        for ext in exts {
+            if p.ends_with(".$ext") { matched = true }
+        }
+        if matched { out.push(p.clone()) }
+    }
+    out
+}
+
+priv fn docs_sort(move items: Vec<str>) -> Vec<str> {
+    items.sort_by(|a: str, b: str| -> std.Ordering { std.text.cmp(a, b) })
+    items
+}
+
+priv fn docs_sort_unique(move items: Vec<str>) -> Vec<str> {
+    items.sort_by(|a: str, b: str| -> std.Ordering { std.text.cmp(a, b) })
+    let out: Vec<str> = []
+    for item in items {
+        if out.len() == 0 || out[out.len() - 1] != item { out.push(item.clone()) }
+    }
+    out
+}
+
+priv fn docs_json_escape(s: str) -> str {
+    let out = ""
+    for c: u32 in s.chars() {
+        if c == 34 { out.push("\\\"") }
+        else if c == 92 { out.push("\\\\") }
+        else if c == 8 { out.push("\\b") }
+        else if c == 12 { out.push("\\f") }
+        else if c == 10 { out.push("\\n") }
+        else if c == 13 { out.push("\\r") }
+        else if c == 9 { out.push("\\t") }
+        else if c < 32 || c == 127 {
+            let hex = "0123456789abcdef"
+            out.push("\\u00")
+            out.push_byte(hex.byte(((c >> 4) & 15).to_u64()) & 127)
+            out.push_byte(hex.byte((c & 15).to_u64()) & 127)
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out
+}
+
+priv fn docs_json_string(s: str) -> str {
+    "\"${docs_json_escape(s)}\""
+}
+
+priv fn docs_log_line(ts: str, level: str, msg: str) -> str {
+    "[$ts] [$level] $msg\n"
+}
+
+priv fn docs_sha8(seed: str) -> str {
+    let bytes = std.bytes.of_str(seed)
+    let hex = std.enc.hex_32(std.crypto.sha256(bytes))
+    hex[0..8].clone()
+}
+
+priv fn docs_layout_env(s: Site) -> Vec<(str, str)> {
+    let root = s.root
+    let content = "$root/${s.dirs.content}"
+    let output = "$root/${s.dirs.output}"
+    let items: Vec<(str, str)> = [
+        ("ROOT_DIR", root.clone()),
+        ("BONES_DIR", "$root/bones"),
+        ("OUTPUT_DIR", output.clone()),
+        ("CONTENT_DIR", content.clone()),
+        ("ASSETS_DIR", "$root/${s.dirs.assets}"),
+        ("DOCS_DIR", "$content/docs"),
+        ("HELP_DIR", "$content/help"),
+        ("LOG_DIR", "$root/bones/logs"),
+        ("TMP_DIR", "$root/bones/tmp"),
+        ("CONFIG_DIR", "$root/bones/config"),
+        ("ARCHIVE_DIR", "$root/bones/archive"),
+        ("RELEASE_DIR", "$root/bones/archive/releases"),
+        ("REPORT_DIR", "$root/bones/reports"),
+        ("BOOK_REPORT_DIR", "$root/bones/book-reports"),
+        ("SCRIPT_DIR", "$root/bones/scripts"),
+        ("TEMPLATE_DIR", "$root/${s.dirs.themes}"),
+        ("META_DIR", "$root/bones/meta"),
+        ("WEB_DIR", output),
+    ]
+    items
+}
+
+
+priv fn docs_bytes_eq_at(s: str, at: u64, lit: str) -> bool {
+    if at + lit.len() > s.len() { return false }
+    for k in 0..lit.len() {
+        if s.byte(at + k) != lit.byte(k) { return false }
+    }
+    true
+}
+
+priv fn docs_push_char(mut out: str, s: str, i: u64) -> u64 {
+    let j = i + 1
+    while j < s.len() && !s.is_char_boundary(j) { j += 1 }
+    out.push(s[i..j])
+    j
+}
+
+priv fn docs_replace_all(s: str, needle: str, replacement: str) -> str {
+    if needle == "" { return s.clone() }
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let matched = i + needle.len() <= s.len()
+        if matched {
+            for k in 0..needle.len() {
+                if s.byte(i + k) != needle.byte(k) { matched = false; break }
+            }
+        }
+        if matched {
+            out.push(replacement)
+            i += needle.len()
+        } else {
+            let j = i + 1
+            while j < s.len() && !s.is_char_boundary(j) { j += 1 }
+            out.push(s[i..j])
+            i = j
+        }
+    }
+    out
+}
+
+priv fn docs_contains_line_prefix(text: str, prefix: str) -> bool {
+    for line in docs_split_lines(text) {
+        if line.starts_with(prefix) { return true }
+    }
+    false
+}

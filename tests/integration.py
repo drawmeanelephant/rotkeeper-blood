@@ -1643,6 +1643,10 @@ def status_fixture(root):
     assert_snapshot("help/bump.txt", help_site, invoke(help_site, "bump", "--help").stdout)
     assert_snapshot("help/links.txt", help_site, invoke(help_site, "links", "--help").stdout)
     assert_snapshot("help/a11y.txt", help_site, invoke(help_site, "a11y", "--help").stdout)
+    assert_snapshot("help/book.txt", help_site, invoke(help_site, "book", "--help").stdout)
+    assert_snapshot("help/dip.txt", help_site, invoke(help_site, "dip", "--help").stdout)
+    assert_snapshot("help/autopsy.txt", help_site, invoke(help_site, "autopsy", "--help").stdout)
+    assert_snapshot("help/showcase.txt", help_site, invoke(help_site, "showcase", "--help").stdout)
     assert_snapshot("help/test.txt", help_site, invoke(help_site, "test", "--help").stdout)
     assert invoke(help_site, "smoke", "--help").stdout == invoke(help_site, "test", "--help").stdout
     assert invoke(help_site, "help").stdout == invoke(help_site, "--help").stdout
@@ -1652,6 +1656,10 @@ def status_fixture(root):
     assert invoke(help_site, "bump", "--version").stdout == "rotkeeper-blood bump v0.10.0\n"
     assert invoke(help_site, "links", "--version").stdout == "rotkeeper-blood links v0.10.0\n"
     assert invoke(help_site, "a11y", "--version").stdout == "rotkeeper-blood a11y v0.10.0\n"
+    assert invoke(help_site, "book", "--version").stdout == "rotkeeper-blood book v0.10.0\n"
+    assert invoke(help_site, "dip", "--version").stdout == "rotkeeper-blood dip v0.10.0\n"
+    assert invoke(help_site, "autopsy", "--version").stdout == "rotkeeper-blood autopsy v0.10.0\n"
+    assert invoke(help_site, "showcase", "--version").stdout == "rotkeeper-blood showcase v0.10.0\n"
     assert invoke(help_site, "test", "--version").stdout == "rotkeeper-blood test v0.10.0\n"
     assert invoke(help_site, "smoke", "--version").stdout == "rotkeeper-blood smoke v0.10.0\n"
     assert invoke(help_site, "links", "-v").stdout == "rotkeeper-blood links v0.10.0\n"
@@ -3122,6 +3130,352 @@ def bump_differential_fixture(root):
     print("bump differential fixture passed")
 
 
+
+def docs_site(root, name):
+    site = root / name
+    for rel in ["bones/config", "bones/templates", "bones/scripts", "bones/meta",
+                "bones/reports", "bones/book-reports", "home/content/docs", "home/content/help",
+                "home/assets", "output"]:
+        (site / rel).mkdir(parents=True, exist_ok=True)
+    write_fixture_file(site / "bones/config/rotkeeper.yaml",
+                       "layout_style: crypt\nmarkdown_extensions: [comments]\ndefault_template: theme-test.html\n")
+    write_fixture_file(site / "bones/config/version", "0.10.0\n")
+    write_fixture_file(site / "bones/templates/theme-test.html", "<title>$title$</title>$body$ $assets_root$\n")
+    write_fixture_file(site / "bones/templates/theme-other.html", "<title>$title$</title>$body$ $description$\n")
+    write_fixture_file(site / "bones/templates/plain.html", "<title>$title$</title>$body$\n")
+    write_fixture_file(site / "home/content/docs/index.md",
+                       "---\ntitle: Docs\n---\n# Docs\n\n<!-- DIP-COMMAND-INDEX-START -->\nold row\n<!-- DIP-COMMAND-INDEX-END -->\n")
+    write_fixture_file(site / "home/content/help/index.md", "---\ntitle: Help\n---\n# Help\n")
+    write_fixture_file(site / "home/content/index.md", "---\ntitle: Home\n---\n# Home\n")
+    write_fixture_file(site / "home/assets/a.txt", "alpha\n")
+    write_fixture_file(site / "CHANGELOG.md",
+                       "## [0.10.0] - 2026-01-01\n\n- Added rc-alpha.sh support.\n\n## [0.9.0] - 2025-01-01\n\n- Other change.\n")
+    write_fixture_file(site / "rotkeeper.sh",
+        "#!/usr/bin/env bash\n# @HELP\n# rotkeeper.sh — Rotkeeper CLI v{VERSION}\n#\n# Commands:\n#   alpha       Run alpha ritual\n#\n# @END-HELP\ncase \"$command\" in\n  alpha)\n    bash \"$BONES/rc-alpha.sh\" \"$@\"\n    ;;\nesac\n", 0o755)
+    write_fixture_file(site / "bones/scripts/rc-alpha.sh",
+        "#!/usr/bin/env bash\n"
+        "# Purpose: Alpha ritual for testing.\n"
+        "# Env assumptions: reads ALPHA_DIR.\n"
+        "# CWD assumptions: none.\n"
+        "# Input/Output contracts: reads input and writes output.\n"
+        "# @HELP\n"
+        "# rc-alpha.sh — Alpha ritual v{VERSION}\n"
+        "#\n"
+        "# Usage:\n"
+        "#   bash rotkeeper.sh alpha [options]\n"
+        "#\n"
+        "# Options:\n"
+        "#   --dry-run      Preview alpha\n"
+        "#   --verbose      Verbose alpha\n"
+        "#\n"
+        "# Examples:\n"
+        "#   bash rotkeeper.sh alpha\n"
+        "#\n"
+        "# Exit codes:\n"
+        "#   0    Success\n"
+        "# @END-HELP\n"
+        "# SIDE EFFECT (write): writes the alpha output file\n"
+        "#   and keeps a backup\n"
+        "echo hi > \"$OUT_FILE\"\n"
+        "cp \"$SRC_FILE\" \"$DST_FILE\"\n", 0o755)
+    write_fixture_file(site / "bones/scripts/rc-beta.sh",
+        "#!/usr/bin/env bash\n# no help block here\n# --dry-run --verbose\n", 0o755)
+    write_fixture_file(site / "bones/meta/bones/scripts/rc-alpha.soul.md",
+        "---\ntitle: rc-alpha\n---\nAlpha sidecar prose.\n")
+    write_fixture_file(site / "bones/meta/orphan.soul.md", "---\ntitle: orphan\n---\nOrphan prose.\n")
+    return site
+
+
+def book_fixture(root):
+    site = docs_site(root, "book-site")
+    before = snapshot(site)
+    dry = invoke(site, "book", "--all", "--dry-run")
+    assert snapshot(site) == before
+    assert "Would generate all binders" in dry.stdout
+    invoke(site, "book", "--all")
+    reports = site / "bones/book-reports"
+    expected = ["collapsed-content.yaml", "rotkeeper-configbook.md", "rotkeeper-contentbook.md",
+                "rotkeeper-contentmeta.yaml", "rotkeeper-docbook-clean.md", "rotkeeper-docbook.md",
+                "rotkeeper-files.md", "rotkeeper-scriptbook-full.md"]
+    assert sorted(p.name for p in reports.iterdir()) == expected
+    assert "rc-alpha.sh" in (reports / "rotkeeper-scriptbook-full.md").read_text()
+    assert "rotkeeper.sh" in (reports / "rotkeeper-scriptbook-full.md").read_text()
+    assert "home/content/docs/index.md" in (reports / "rotkeeper-docbook.md").read_text()
+    assert "# Docs" in (reports / "rotkeeper-docbook-clean.md").read_text()
+    assert "rotkeeper.yaml" in (reports / "rotkeeper-configbook.md").read_text()
+    assert "theme-test.html" in (reports / "rotkeeper-configbook.md").read_text()
+    assert "home/content/docs/index.md" in (reports / "rotkeeper-contentbook.md").read_text()
+    assert "- path: home/content/docs/index.md" in (reports / "rotkeeper-contentmeta.yaml").read_text()
+    assert "- home/content/docs/index.md" in (reports / "rotkeeper-files.md").read_text()
+    assert "- filename: rotkeeper-docbook.md" in (reports / "collapsed-content.yaml").read_text()
+    for mode in ["--fsbook", "--docbook", "--docbook-clean", "--scriptbook-full", "--configbook",
+                 "--contentbook", "--contentmeta", "--collapse"]:
+        invoke(site, "book", mode)
+    assert "Unknown option" in invoke(site, "book", "--bogus", expected=1).stderr
+    big = site / "home/content/docs/big.md"
+    big.write_text("x" * 5_300_000)
+    assert "massive (>5MB)" in invoke(site, "book", "--fsbook", expected=1).stderr
+    invoke(site, "book", "--fsbook", "--force-bind")
+    big.unlink()
+    target = site / "bones/book-reports/rotkeeper-files.md"
+    target.unlink()
+    target.symlink_to(Path("/tmp"))
+    result = invoke(site, "book", "--fsbook", expected=3)
+    assert "Boundary violation" in result.stderr
+    print("book fixture passed")
+
+
+def autopsy_fixture(root):
+    site = docs_site(root, "autopsy-site")
+    write_fixture_file(site / "bones/scripts/rc-assets.sh",
+        "#!/usr/bin/env bash\n"
+        "# Purpose: Alpha ritual for testing.\n"
+        "# Env assumptions: reads ALPHA_DIR.\n"
+        "# CWD assumptions: none.\n"
+        "# Input/Output contracts: reads input and writes output.\n"
+        "# @HELP\n"
+        "# rc-assets.sh — Alpha ritual v{VERSION}\n"
+        "#\n"
+        "# Usage:\n"
+        "#   bash rotkeeper.sh assets [options]\n"
+        "#\n"
+        "# Options:\n"
+        "#   --dry-run      Preview alpha\n"
+        "#   --verbose      Verbose alpha\n"
+        "#\n"
+        "# Examples:\n"
+        "#   bash rotkeeper.sh assets\n"
+        "#\n"
+        "# Exit codes:\n"
+        "#   0    Success\n"
+        "# @END-HELP\n"
+        "# SIDE EFFECT (write): writes the alpha output file\n"
+        "#   and keeps a backup\n"
+        "echo hi > $OUT_FILE\n"
+        "cp \"$SRC_FILE\" \"$DST_FILE\"\n", 0o755)
+    write_fixture_file(site / "bones/scripts/rc-env.sh",
+        "#!/usr/bin/env bash\n# no help block here\n# --dry-run --verbose\n", 0o755)
+    write_fixture_file(site / "bones/scripts/rc-rogue.sh", "#!/usr/bin/env bash\n# @HELP\n# rogue\n# @END-HELP\n", 0o755)
+    before = snapshot(site)
+    dry = invoke(site, "autopsy", "--all", "--dry-run")
+    assert snapshot(site) == before
+    assert "Would generate help report" in dry.stdout
+    invoke(site, "autopsy", "--all")
+    help_md = (site / "bones/reports/autopsy-help.md").read_text()
+    assert "## rc-assets.sh" in help_md and "bash rotkeeper.sh assets [options]" in help_md
+    assert "## rc-env.sh" in help_md and "--dry-run" in help_md
+    assert "## rc-rogue.sh" not in help_md
+    outputs = (site / "bones/reports/autopsy-outputs.md").read_text()
+    assert "## rc-assets.sh" in outputs
+    assert "OUT_FILE" in outputs and "SRC_FILE" in outputs
+    (site / "bones/reports/autopsy-outputs.md").unlink()
+    invoke(site, "autopsy", "--help-report")
+    assert (site / "bones/reports/autopsy-help.md").exists()
+    assert not (site / "bones/reports/autopsy-outputs.md").exists()
+    invoke(site, "autopsy", "--output-report")
+    assert (site / "bones/reports/autopsy-outputs.md").exists()
+    print("autopsy fixture passed")
+
+
+def showcase_fixture(root):
+    site = docs_site(root, "showcase-site")
+    write_fixture_file(site / "bones/templates/theme-alpha.html", "<title>$title$</title>$body$ $description$ $custom$\n")
+    write_fixture_file(site / "bones/templates/theme-beta.html", "<title>$title$</title>$body$ $description$\n")
+    before = snapshot(site)
+    dry = invoke(site, "showcase", "--dry-run")
+    assert snapshot(site) == before
+    assert "Would scaffold showcase page" in dry.stdout
+    invoke(site, "showcase")
+    sc = site / "home/content/showcase"
+    names = sorted(p.name for p in sc.iterdir())
+    assert names == ["index.md", "showcase-alpha.md", "showcase-beta.md", "showcase-other.md", "showcase-plain.md", "showcase-test.md"]
+    alpha = (sc / "showcase-alpha.md").read_text()
+    beta = (sc / "showcase-beta.md").read_text()
+    assert 'title: "Showcase — alpha"' in alpha and 'template: "theme-alpha.html"' in alpha
+    assert 'custom: "Dummy value for custom"' in alpha
+    assert "description:" not in alpha
+    assert 'description: "Programmatic description for beta"' in beta
+    assert "5 themes" in (sc / "index.md").read_text()
+    assert "Theme Gallery" in (site / "output/showcase/index.html").read_text()
+    (site / "bones/templates/theme-empty.html").write_text("")
+    result = invoke(site, "showcase", expected=1)
+    assert "empty or missing" in result.stderr
+    print("showcase fixture passed")
+
+
+def dip_fixture(root):
+    site = docs_site(root, "dip-site")
+    write_fixture_file(site / "bones/config/dip-whitelist.txt",
+                       "home/content/docs/whitelisted.md\nexempt: old/exempt.txt | Explicit test exemption\n")
+    write_fixture_file(site / "notes.txt", "notes core\n")
+    write_fixture_file(site / "placeholder.txt", "placeholder core\n")
+    write_fixture_file(site / "collide", "one\n")
+    write_fixture_file(site / "collide.txt", "two\n")
+    write_fixture_file(site / "home/content/docs/notes.md",
+        "---\ntarget_file: notes.txt\ndate: \"2026-01-01T00:00:00Z\"\ntemplate: rotkeeper-doc.html\nstatus: active\n---\n\n# notes\n\nAuthored prose.\n\n## Reads and writes\n<!-- DIP-ENV-EXTRACTED: 0000-00-00T00:00:00Z -->\nOld env.\n\n## Usage\n<!-- DIP-HELP-EXTRACTED: 0000-00-00T00:00:00Z -->\nOld help.\n\n## History\n<!-- DIP-HISTORY-EXTRACTED: 0000-00-00T00:00:00Z -->\nOld history.\n\n## Notes\n<!-- DIP-SOUL-EXTRACTED: 0000-00-00T00:00:00Z -->\nOld notes.\n")
+    write_fixture_file(site / "bones/meta/notes.soul.md", "---\ntitle: notes\n---\nAuthored sidecar notes.\n")
+    write_fixture_file(site / "home/content/docs/placeholder.md",
+        "---\ntarget_file: placeholder.txt\ndate: \"2026-01-01T00:00:00Z\"\ntemplate: rotkeeper-doc.html\nstatus: stub\nversion: 0.1.0\nauthor: Rotkeeper DIP\nproject: Rotkeeper\n---\n\n# placeholder\n\n## Overview\n<!-- DIP-GENERATED-MARKER: Overview -->\nTODO: fill me\n\n## Usage\n<!-- DIP-HELP-EXTRACTED: 0000-00-00T00:00:00Z -->\nNo CLI.\n\n## Reads and writes\n<!-- DIP-ENV-EXTRACTED: 0000-00-00T00:00:00Z -->\nNo env.\n\n## History\n<!-- DIP-HISTORY-EXTRACTED: 0000-00-00T00:00:00Z -->\nNo history.\n\n## Notes\n<!-- DIP-SOUL-EXTRACTED: 0000-00-00T00:00:00Z -->\nNo notes.\n")
+    write_fixture_file(site / "bones/meta/placeholder.soul.md", "---\ntitle: placeholder\n---\nSidecar prose for placeholder.\n")
+    write_fixture_file(site / "home/content/docs/obsolete.md", "---\ntarget_file: old/thing.txt\n---\n# Obsolete\n")
+    write_fixture_file(site / "home/content/docs/whitelisted.md", "---\ntarget_file: old/other.txt\n---\n# Whitelisted\n")
+    write_fixture_file(site / "home/content/docs/exempted.md", "---\ntarget_file: old/exempt.txt\n---\n# Exempted\n")
+    write_fixture_file(site / "home/content/docs/guide-incomplete.md",
+        "---\ntitle: Guide Incomplete\ndoc_type: guide\nreviewed: 2026-01-01\n---\n# Guide\n\nTODO: finish this\n")
+    write_fixture_file(site / "home/content/docs/guide-future.md",
+        "---\ntitle: Guide Future\ndoc_type: guide\nreviewed: 2099-01-01\n---\n# Future\n\nDone.\n")
+    write_fixture_file(site / "home/content/docs/guide-reviewed.md",
+        "---\ntitle: Guide Reviewed\ndoc_type: guide\nreviewed: 2026-01-01\n---\n# Reviewed\n\nDone.\n")
+    invoke(site, "book", "--fsbook")
+    invoke(site, "autopsy", "--all")
+    before = snapshot(site)
+    dry = invoke(site, "dip", "--dry-run")
+    assert snapshot(site) == before
+    assert "Would generate DIP matrix" in dry.stdout
+    out = invoke(site, "dip", "--json").stdout
+    js = json.loads(out[out.find('{\n  "schema"'):out.rfind("\n}") + 2])
+    matrix = (site / "home/content/docs/dip-matrix.md").read_text()
+    assert "Document Improvement Project Matrix" in matrix
+    assert "| `bones/scripts/rc-alpha.sh` | [bones/scripts/rc-alpha.md]" in matrix
+    assert "| `Unknown` | [docs/obsolete.md]" not in matrix
+    assert "## Authored task guides" in matrix
+    assert "| [docs/guide-incomplete.md](../docs/guide-incomplete.md) | 2026-01-01 | Incomplete | 1 |" in matrix
+    assert "| [docs/guide-future.md](../docs/guide-future.md) | 2099-01-01 | Needs review | 0 |" in matrix
+    assert "| [docs/guide-reviewed.md](../docs/guide-reviewed.md) | 2026-01-01 | Reviewed | 0 |" in matrix
+    assert "## Target exemptions" in matrix and "old/exempt.txt" in matrix
+    assert "## Orphaned sidecars" in matrix and "bones/meta/orphan.soul.md" in matrix
+    assert "## Ownership collisions" in matrix and "collide" in matrix and "collide.txt" in matrix
+    assert (site / "home/obsolete/docs/obsolete.md").exists()
+    assert not (site / "home/content/docs/obsolete.md").exists()
+    assert (site / "home/content/docs/whitelisted.md").exists()
+    assert (site / "home/content/docs/exempted.md").exists()
+    ref = (site / "home/content/docs/bones/scripts/rc-alpha.md").read_text()
+    assert "reference_contract: rotkeeper.command-reference.v1" in ref
+    assert "target_file: bones/scripts/rc-alpha.sh" in ref
+    assert "description: Alpha ritual for testing." in ref
+    assert "## Side effects" in ref and "- **write:** writes the alpha output file" in ref
+    assert "  and keeps a backup" in ref
+    assert "### [0.10.0] - 2026-01-01" in ref
+    assert "Alpha sidecar prose." in ref
+    notes = (site / "home/content/docs/notes.md").read_text()
+    assert "This file is not a script; no script environment contract applies." in notes
+    assert "This file has no command-line interface." in notes
+    assert "Authored sidecar notes." in notes
+    assert "Authored prose." in notes
+    index = (site / "home/content/docs/index.md").read_text()
+    assert "| `alpha` | Run alpha ritual | [rc-alpha.sh](bones/scripts/rc-alpha.html) |" in index
+    assert "old row" not in index
+    assert js["schema"] == "rotkeeper.dip-matrix.v1"
+    assert js["ownership_collisions"] and js["ownership_collisions"][0]["claims"] == ["collide", "collide.txt"]
+    assert js["obsolete_moved"] == ["obsolete.md"]
+    assert js["orphaned_sidecars"] == ["bones/meta/orphan.soul.md"]
+    assert js["degraded"] == {"autopsy_report": False, "fsbook_catalog": False, "help_input": False}
+    assert any(r["status"] == "Stub" and r["placeholder_count"] == 1 for r in js["rows"])
+    before2 = snapshot(site)
+    invoke(site, "dip")
+    assert snapshot(site) == before2
+    print("dip fixture passed")
+
+
+def dip_git_fixture(root):
+    site = root / "dip-git-site"
+    for rel in ["bones/config", "bones/meta", "bones/reports", "bones/book-reports",
+                "home/content/docs", "home/content/help", "home/assets", "bones/templates"]:
+        (site / rel).mkdir(parents=True, exist_ok=True)
+    write_fixture_file(site / "bones/config/rotkeeper.yaml",
+                       "layout_style: crypt\nmarkdown_extensions: [comments]\ndefault_template: test.html\n")
+    write_fixture_file(site / "bones/config/version", "0.10.0\n")
+    write_fixture_file(site / "bones/templates/test.html", "<title>$title$</title>$body$\n")
+    write_fixture_file(site / "CHANGELOG.md", "## [0.10.0] - 2026-01-01\n\n- notes.txt initial\n")
+    write_fixture_file(site / "notes.txt", "notes core\n")
+    write_fixture_file(site / "home/content/docs/notes.md",
+        "---\ntarget_file: notes.txt\ndate: \"2026-01-01T00:00:00Z\"\ntemplate: rotkeeper-doc.html\nstatus: active\n---\n\n# notes\n\n## Overview\n\nOverview text.\n\n## Usage\n<!-- DIP-HELP-EXTRACTED: 0000-00-00T00:00:00Z -->\nNo CLI.\n\n## Reads and writes\n<!-- DIP-ENV-EXTRACTED: 0000-00-00T00:00:00Z -->\nNo env.\n\n## History\n<!-- DIP-HISTORY-EXTRACTED: 0000-00-00T00:00:00Z -->\nNo history.\n\n## Notes\n<!-- DIP-SOUL-EXTRACTED: 0000-00-00T00:00:00Z -->\nNo notes.\n")
+    write_fixture_file(site / "bones/meta/notes.soul.md", "---\ntitle: notes\n---\nNotes prose.\n")
+    invoke(site, "book", "--fsbook")
+    invoke(site, "autopsy", "--all")
+    subprocess.run(["git", "init", "-q"], cwd=site, check=True)
+    subprocess.run(["git", "config", "user.name", "Tester"], cwd=site, check=True)
+    subprocess.run(["git", "config", "user.email", "tester@example.com"], cwd=site, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=site, check=True)
+    env = dict(os.environ, GIT_AUTHOR_DATE="2026-01-02T03:04:05+0000", GIT_COMMITTER_DATE="2026-01-02T03:04:05+0000")
+    subprocess.run(["git", "commit", "-q", "-m", "initial"], cwd=site, env=env, check=True)
+    invoke(site, "dip")
+    matrix = (site / "home/content/docs/dip-matrix.md").read_text()
+    assert "| `notes.txt` | [notes.md](notes.md) | 2026-01-02 | 2026-01-02 | OK | 0 |" in matrix
+    assert "**Staleness:**" in matrix
+    out = invoke(site, "dip", "--json").stdout
+    js = json.loads(out[out.find('{\n  "schema"'):out.rfind("\n}") + 2])
+    assert js["staleness"]["git_history"] == "complete"
+    subprocess.run(["git", "add", "-A"], cwd=site, check=True)
+    env1b = dict(os.environ, GIT_AUTHOR_DATE="2026-01-03T04:05:06+0000", GIT_COMMITTER_DATE="2026-01-03T04:05:06+0000")
+    subprocess.run(["git", "commit", "-q", "-m", "dip output"], cwd=site, env=env1b, check=True)
+    write_fixture_file(site / "notes.txt", "notes core changed\n")
+    subprocess.run(["git", "add", "notes.txt"], cwd=site, check=True)
+    env2 = dict(os.environ, GIT_AUTHOR_DATE="2026-02-03T04:05:06+0000", GIT_COMMITTER_DATE="2026-02-03T04:05:06+0000")
+    subprocess.run(["git", "commit", "-q", "-m", "change"], cwd=site, env=env2, check=True)
+    invoke(site, "dip")
+    matrix = (site / "home/content/docs/dip-matrix.md").read_text()
+    assert "| `notes.txt` | [notes.md](notes.md) | 2026-02-03 | 2026-01-03 | Stale | 0 |" in matrix
+    assert "stale docs: 1" in matrix
+    shallow = root / "dip-git-shallow"
+    subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{site}", str(shallow)], check=True)
+    for rel in ["bones/reports", "bones/book-reports", "home/content/help", "home/assets"]:
+        (shallow / rel).mkdir(parents=True, exist_ok=True)
+    invoke(shallow, "book", "--fsbook")
+    invoke(shallow, "autopsy", "--all")
+    invoke(shallow, "dip")
+    smatrix = (shallow / "home/content/docs/dip-matrix.md").read_text()
+    assert "**Staleness:** unknown" in smatrix
+    sout = invoke(shallow, "dip", "--json").stdout
+    sjs = json.loads(sout[sout.find('{\n  "schema"'):sout.rfind("\n}") + 2])
+    assert sjs["staleness"]["git_history"] == "shallow"
+    print("dip git fixture passed")
+
+
+def normalize_docs_tree(root):
+    out = {}
+    for p in sorted(root.rglob("*")):
+        rel = p.relative_to(root).as_posix()
+        if rel.startswith("bones/logs") or rel.startswith("bones/tmp") or rel.startswith(".git"):
+            continue
+        if p.is_file():
+            t = p.read_text(errors="replace")
+            t = re.sub(r"::[0-9a-f]{8} -->", "::SUFFIX -->", t)
+            t = re.sub(r'generated: ".*"', 'generated: "X"', t)
+            t = re.sub(r"generated: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", "generated: X", t)
+            t = re.sub(r'^date: ".*"$', "date: X", t, flags=re.M)
+            t = re.sub(r"<!-- DIP-[A-Z-]+-EXTRACTED: [^>]+ -->", "<!-- DIP-MARKER -->", t)
+            t = t.replace(str(root.resolve()), "<ROOT>").replace(str(root), "<ROOT>")
+            out[rel] = t
+    return out
+
+
+def docs_commands_differential_fixture(root):
+    oracle = root / "docs-oracle"
+    native = root / "docs-native"
+    export(oracle)
+    export(native)
+    for args in [("book", "--all"), ("autopsy", "--all"), ("showcase",), ("dip",)]:
+        ref = ref_run(oracle, *args)
+        nat = invoke(native, *args)
+        assert ref.returncode == nat.returncode == 0, (args, ref.stderr, nat.stderr)
+        if args[0] == "dip":
+            assert ref.stdout.strip().splitlines()[-1] == nat.stdout.strip().splitlines()[-1]
+    a = normalize_docs_tree(oracle)
+    b = normalize_docs_tree(native)
+    assert sorted(a) == sorted(b), (set(a) ^ set(b))
+    for rel in sorted(a):
+        assert a[rel] == b[rel], rel
+    ref_json = ref_run(oracle, "dip", "--json").stdout
+    nat_json = invoke(native, "dip", "--json").stdout
+    def extract(t):
+        return t[t.find('{\n  "schema"'):t.rfind("\n}") + 2]
+    ja = re.sub(r'"generated_at": "[^"]+"', '"generated_at": "X"', extract(ref_json))
+    jb = re.sub(r'"generated_at": "[^"]+"', '"generated_at": "X"', extract(nat_json))
+    assert ja == jb
+    print("docs commands differential fixture: book, autopsy, showcase and dip match the reference")
+
+
 def write_harness_site(site):
     for rel in ["bones/config", "bones/meta", "bones/scripts", "bones/reports", "bones/archive",
                 "bones/logs", "bones/tmp", "bones/book-reports", "home/content/docs/road-to-bones",
@@ -3237,11 +3591,23 @@ def harness_fixture(root):
         "--- Site gates (crypt) ---", "--- Site gates (busy) ---", "--- Site gates (sterile) ---",
         "[DEFERRED] init and new", "[DEFERRED] scan and glue",
         "[UNSUPPORTED] Oliver adapter contract probes", "[UNSUPPORTED] Git probes",
-        "[UNSUPPORTED] DIP matrix, command index, sidecar and guide gates",
+        "✓ book --help exits 0 with output", "✓ dip --help exits 0 with output",
+        "✓ autopsy --help exits 0 with output", "✓ showcase --help exits 0 with output",
         "Passed:", "failed: 0", "3/3 layouts",
     ]:
         assert marker in out, marker
+    assert "[DEFERRED] book, dip, autopsy, showcase" not in out
+    assert "[UNSUPPORTED] DIP matrix, command index, sidecar and guide gates" in out
+    assert "[UNSUPPORTED] DIP negative regressions" in out
     assert "✗" not in out and "FAIL:" not in out
+    site_out = invoke(site, "test", "--site").stdout
+    for marker in [
+        "✓ site book --fsbook succeeds", "✓ site autopsy --all succeeds",
+        "✓ site showcase --dry-run succeeds", "✓ site dip --dry-run succeeds",
+        "✓ Site gates passed on disposable export",
+    ]:
+        assert marker in site_out, marker
+    assert "✗" not in site_out and "FAIL:" not in site_out
     print("test and smoke harness fixture passed")
 
 
@@ -3258,6 +3624,11 @@ if __name__ == "__main__":
         pack_fixture(Path(temp))
         release_fixture(Path(temp))
         bump_fixture(Path(temp))
+        book_fixture(Path(temp))
+        autopsy_fixture(Path(temp))
+        showcase_fixture(Path(temp))
+        dip_fixture(Path(temp))
+        dip_git_fixture(Path(temp))
         harness_fixture(Path(temp))
         if os.getenv("DIFFERENTIAL") == "1":
             differential(Path(temp))
@@ -3270,3 +3641,4 @@ if __name__ == "__main__":
             pack_differential_fixture(Path(temp))
             release_differential_fixture(Path(temp))
             bump_differential_fixture(Path(temp))
+            docs_commands_differential_fixture(Path(temp))

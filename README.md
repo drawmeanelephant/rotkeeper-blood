@@ -25,7 +25,8 @@ Check a workflow off when it passes isolated tests with no external commands ava
 - [x] Mirror assets and maintain the [checksum ledger](https://github.com/drawmeanelephant/rotkeeper-blood/issues/2).
 - [x] Protect [output ownership and prune stale files](https://github.com/drawmeanelephant/rotkeeper-blood/issues/3).
 - [ ] Support [init and new](https://github.com/drawmeanelephant/rotkeeper-blood/issues/6) and complete [configuration, preflight and status reports](https://github.com/drawmeanelephant/rotkeeper-blood/issues/7).
-- [ ] Port [scan and glue](https://github.com/drawmeanelephant/rotkeeper-blood/issues/8), [links and accessibility audits](https://github.com/drawmeanelephant/rotkeeper-blood/issues/9), and [book, DIP, autopsy and showcase](https://github.com/drawmeanelephant/rotkeeper-blood/issues/11).
+- [ ] Port [scan and glue](https://github.com/drawmeanelephant/rotkeeper-blood/issues/8).
+- [x] Port [links and accessibility audits](https://github.com/drawmeanelephant/rotkeeper-blood/issues/9) and [book, DIP, autopsy and showcase](https://github.com/drawmeanelephant/rotkeeper-blood/issues/11).
 - [ ] Verify [pack, release and bump](https://github.com/drawmeanelephant/rotkeeper-blood/issues/10), [test and smoke](https://github.com/drawmeanelephant/rotkeeper-blood/issues/12), and [standalone installation](https://github.com/drawmeanelephant/rotkeeper-blood/issues/16) across supported layouts.
 
 ### Which Unix tools are missing in Blood?

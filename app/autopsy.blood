@@ -1,0 +1,451 @@
+namespace rk
+
+priv fn autopsy_permitted(name: str) -> bool {
+    if name == "rotkeeper.sh" { return true }
+    for r in ["rc-a11y.sh", "rc-assets.sh", "rc-autopsy.sh", "rc-book.sh", "rc-bump.sh", "rc-dip.sh", "rc-env.sh", "rc-glue.sh", "rc-init.sh", "rc-links.sh", "rc-new.sh", "rc-oliver-adapter.sh", "rc-pack.sh", "rc-preflight.sh", "rc-release.sh", "rc-render.sh", "rc-scan.sh", "rc-showcase.sh", "rc-status.sh", "rc-test.sh", "rc-utils.sh"] {
+        if name == r { return true }
+    }
+    false
+}
+
+priv fn autopsy_scripts(s: Site) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let script_dir = "${s.root}/bones/scripts"
+    let names: Vec<str> = []
+    let entries = std.sys.Fs.list(script_dir) catch { std.sys.IoError { .. } => return out }
+    for e in entries {
+        if e.kind == .File && e.name.starts_with("rc-") && e.name.ends_with(".sh") {
+            names.push(e.name.clone())
+        }
+    }
+    names = docs_sort(move names)
+    for name in names { out.push("bones/scripts/$name") }
+    if audit_is_file("${s.root}/rotkeeper.sh") { out.push("rotkeeper.sh") }
+    out
+}
+
+priv fn autopsy_help_block(text: str, version: str) -> (bool, str) {
+    let lines = docs_split_lines(text)
+    let out: Vec<str> = []
+    let in_block = false
+    let found = false
+    for line in lines {
+        let trimmed = docs_trim_leading_ws(line)
+        if trimmed == "# @HELP" {
+            in_block = true
+            found = true
+            continue
+        }
+        if trimmed == "# @END-HELP" {
+            in_block = false
+            continue
+        }
+        if in_block {
+            let body = trimmed.clone()
+            if body.starts_with("#") {
+                body = body[1..body.len()].clone()
+                if body.len() > 0 && docs_is_space_byte(body.byte(0)) {
+                    body = body[1..body.len()].clone()
+                }
+            }
+            body = docs_replace_all(body, "{VERSION}", version)
+            out.push(body)
+        }
+    }
+    if !found { return (false, "") }
+    let joined = std.text.join(out, "\n")
+    let end = joined.len()
+    while end > 0 && joined.byte(end - 1) == '\n' { end -= 1 }
+    (true, joined[0..end].clone())
+}
+
+priv fn autopsy_fallback_flags(text: str) -> str {
+    let found: Vec<str> = []
+    let i: u64 = 0
+    while i < text.len() {
+        if i + 2 < text.len() && text.byte(i) == '-' && text.byte(i + 1) == '-' {
+            let c = text.byte(i + 2)
+            if c >= 'a' && c <= 'z' {
+                let j = i + 3
+                while j < text.len() {
+                    let d = text.byte(j)
+                    if (d >= 'a' && d <= 'z') || d == '-' { j += 1 } else { break }
+                }
+                found.push(text[i..j].clone())
+                i = j
+                continue
+            }
+        }
+        i += 1
+    }
+    let sorted = docs_sort_unique(move found)
+    if sorted.is_empty() { return "(No help available and no flags found)" }
+    std.text.join(sorted, "\n")
+}
+
+priv fn autopsy_template_hint(s: Site) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let td = "${s.root}/${s.dirs.themes}"
+    let mut_td = td.clone()
+    if !audit_is_dir(mut_td) {
+        let fallback = "${s.root}/bones/templates"
+        if audit_is_dir(fallback) { mut_td = fallback } else { return "" }
+    }
+    let names: Vec<str> = []
+    let entries = std.sys.Fs.list(mut_td) catch { std.sys.IoError { .. } => return "" }
+    for e in entries {
+        if e.name.ends_with(".html") && audit_exists("$mut_td/${e.name}") {
+            names.push(e.name.clone())
+        }
+    }
+    let sorted = docs_sort(move names)
+    if sorted.is_empty() { return "" }
+    let list = ""
+    let palette = false
+    for name in sorted {
+        list.push(name)
+        list.push(" ")
+        let full = "$mut_td/$name"
+        if audit_is_file(full) {
+            let raw = if audit_is_file(full) { docs_read_text(full)? } else { "" }
+            if raw.contains("$$palette$$") { palette = true }
+        }
+    }
+    let hint = if palette { " (templates with $$palette$$ support palette flag)" } else { "" }
+    "\n\nAvailable templates: $list$hint"
+}
+
+priv fn autopsy_help_output(s: Site, rel: str, name: str) -> (bool, str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let full = "${s.root}/$rel"
+    let text = if audit_is_file(full) { docs_read_text(full)? } else { "" }
+    let (found, block) = autopsy_help_block(text, s.version)
+    if found && block != "" {
+        if name == "rc-new.sh" {
+            return (true, "$block${autopsy_template_hint(s)?}")
+        }
+        return (true, block)
+    }
+    (false, autopsy_fallback_flags(text))
+}
+
+priv fn autopsy_grep_match(line: str) -> bool {
+    let n = line.len()
+    let i: u64 = 0
+    while i < n {
+        let b = line.byte(i)
+        if b == '>' {
+            let j = i + 1
+            if j < n && line.byte(j) == '>' { j += 1 }
+            while j < n && docs_is_space_byte(line.byte(j)) { j += 1 }
+            if j < n && line.byte(j) == '$' {
+                let k = j + 1
+                let count: u64 = 0
+                while k < n {
+                    let c = line.byte(k)
+                    if (c >= 'A' && c <= 'Z') || c == '_' { count += 1; k += 1 } else { break }
+                }
+                if count > 0 { return true }
+            }
+        }
+        if b == 't' && docs_bytes_eq_at(line, i, "tee") {
+            let j = i + 3
+            if j < n && docs_is_space_byte(line.byte(j)) {
+                while j < n && docs_is_space_byte(line.byte(j)) { j += 1 }
+                if j < n && line.byte(j) == '$' {
+                    let k = j + 1
+                    let count: u64 = 0
+                    while k < n {
+                        let c = line.byte(k)
+                        if (c >= 'A' && c <= 'Z') || c == '_' { count += 1; k += 1 } else { break }
+                    }
+                    if count > 0 { return true }
+                }
+            }
+        }
+        if b == 'm' && docs_bytes_eq_at(line, i, "mv") {
+            if i + 2 < n && docs_is_space_byte(line.byte(i + 2)) {
+                if line_has_upper_var(line, i + 3) { return true }
+            }
+        }
+        if b == 'c' && docs_bytes_eq_at(line, i, "cp") {
+            if i + 2 < n && docs_is_space_byte(line.byte(i + 2)) {
+                if line_has_upper_var(line, i + 3) { return true }
+            }
+        }
+        if b == 't' && docs_bytes_eq_at(line, i, "tar") {
+            if i + 3 < n && docs_is_space_byte(line.byte(i + 3)) {
+                let j = i + 4
+                while j < n {
+                    if line.byte(j) == '-' {
+                        let k = j + 1
+                        if k < n && (line.byte(k) == 'c' || line.byte(k) == 'f') {
+                            let m = k + 1
+                            if m < n && line.byte(m) == 'f' { m += 1 }
+                            if m < n && docs_is_space_byte(line.byte(m)) { return true }
+                        }
+                    }
+                    j += 1
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn line_has_upper_var(line: str, from: u64) -> bool {
+    let i = from
+    while i < line.len() {
+        if line.byte(i) == '$' {
+            let k = i + 1
+            let count: u64 = 0
+            while k < line.len() {
+                let c = line.byte(k)
+                if (c >= 'A' && c <= 'Z') || c == '_' { count += 1; k += 1 } else { break }
+            }
+            if count > 0 { return true }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn autopsy_resolve(op: str, env: Vec<(str, str)>, root: str) -> str {
+    let s = op.clone()
+    for pair in env {
+        let name = pair.0
+        let val = pair.1
+        let prefix = "$root/"
+        let rel_val = if val.starts_with(prefix) { val[prefix.len()..val.len()].clone() } else { val.clone() }
+        let marker = "$$"
+        marker.push(name)
+        s = docs_replace_all(s, marker, rel_val)
+        s = docs_replace_all(s, "$${$name}", rel_val)
+    }
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '$' {
+            if i + 1 < s.len() && s.byte(i + 1) == '{' {
+                let j = i + 2
+                let count: u64 = 0
+                while j < s.len() {
+                    let c = s.byte(j)
+                    if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' { count += 1; j += 1 } else { break }
+                }
+                if count > 0 && j < s.len() && s.byte(j) == '}' {
+                    out.push("(unresolved: ")
+                    out.push(s[i..j + 1].clone())
+                    out.push(")")
+                    i = j + 1
+                    continue
+                }
+            } else if i + 1 < s.len() {
+                let c = s.byte(i + 1)
+                if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' {
+                    let j = i + 2
+                    while j < s.len() {
+                        let d = s.byte(j)
+                        if (d >= 'A' && d <= 'Z') || (d >= 'a' && d <= 'z') || d == '_' { j += 1 } else { break }
+                    }
+                    out.push("(unresolved: ")
+                    out.push(s[i..j].clone())
+                    out.push(")")
+                    i = j
+                    continue
+                }
+            }
+        }
+        i = docs_push_char(mut out, s, i)
+    }
+    out
+}
+
+priv fn autopsy_fallback_op(op: str) -> str {
+    let n = op.len()
+    let i: u64 = 0
+    while i < n {
+        let matched = false
+        let kw_len: u64 = 0
+        if op.byte(i) == '>' {
+            if i + 1 < n && op.byte(i + 1) == '>' { kw_len = 2 } else { kw_len = 1 }
+            matched = true
+        } else if docs_bytes_eq_at(op, i, "tee") { kw_len = 3; matched = true }
+        else if docs_bytes_eq_at(op, i, "mv") { kw_len = 2; matched = true }
+        else if docs_bytes_eq_at(op, i, "cp") { kw_len = 2; matched = true }
+        else if docs_bytes_eq_at(op, i, "tar") { kw_len = 3; matched = true }
+        if matched {
+            let j = i + kw_len
+            if j < n && docs_is_space_byte(op.byte(j)) {
+                while j < n && docs_is_space_byte(op.byte(j)) { j += 1 }
+                let k = j
+                while k < n && !docs_is_space_byte(op.byte(k)) { k += 1 }
+                if k > j { return op[i..k].clone() }
+            }
+        }
+        i += 1
+    }
+    op.clone()
+}
+
+priv fn autopsy_final_path(resolved: str) -> str {
+    let n = resolved.len()
+    let p = n
+    let cut: Option<u64> = .None
+    while p > 0 {
+        p -= 1
+        let matched = false
+        let kw_len: u64 = 0
+        if resolved.byte(p) == '>' {
+            if p + 1 < n && resolved.byte(p + 1) == '>' { kw_len = 2 } else { kw_len = 1 }
+            matched = true
+        } else if docs_bytes_eq_at(resolved, p, "tee") { kw_len = 3; matched = true }
+        else if docs_bytes_eq_at(resolved, p, "mv") { kw_len = 2; matched = true }
+        else if docs_bytes_eq_at(resolved, p, "cp") { kw_len = 2; matched = true }
+        else if docs_bytes_eq_at(resolved, p, "tar") {
+            let q = p + 3
+            let r = q
+            while r < n {
+                let c = resolved.byte(r)
+                if docs_is_space_byte(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' { r += 1 } else { break }
+            }
+            let e = r
+            while e >= q {
+                if e < n && docs_is_space_byte(resolved.byte(e)) {
+                    let rr = e
+                    while rr < n && docs_is_space_byte(resolved.byte(rr)) { rr += 1 }
+                    cut = .Some(rr)
+                    break
+                }
+                if e == q { break }
+                e -= 1
+            }
+            if cut is .Some(v) { break }
+        }
+        if matched {
+            let j = p + kw_len
+            if j < n && docs_is_space_byte(resolved.byte(j)) {
+                while j < n && docs_is_space_byte(resolved.byte(j)) { j += 1 }
+                cut = .Some(j)
+                break
+            }
+        }
+    }
+    let out = if cut is .Some(c) { resolved[c..n].clone() } else { resolved.clone() }
+    let cleaned = ""
+    let i: u64 = 0
+    while i < out.len() {
+        if out.byte(i) == '"' { i += 1 } else { i = docs_push_char(mut cleaned, out, i) }
+    }
+    cleaned
+}
+
+priv fn autopsy_help_report(mut out: str, s: Site, dry: bool, show_logs: bool) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let out_path = "${s.root}/bones/reports/autopsy-help.md"
+    if dry {
+        if show_logs {
+            let ts = docs_clock_log()?
+            out.push(docs_log_line(ts, "DRY-RUN", "Would generate help report at $out_path"))
+        }
+        return
+    }
+    let generated = docs_clock_utc_iso()?
+    let text = "---\ntitle: \"Rotkeeper Script Help Reference\"\ngenerated: \"$generated\"\ntemplate: \"rotkeeper-doc.html\"\n---\n\n# Script Help Reference\n\n"
+    let scripts = autopsy_scripts(s)
+    for rel in scripts {
+        let name = docs_basename(rel)
+        if !autopsy_permitted(name) {
+            let ts = docs_clock_log()?
+            std.sys.Stdio.eprintln("[${ts}] [WARN] Untrusted or rogue script trace skipped from execution cycle: $name")
+            continue
+        }
+        let (found, help_text) = autopsy_help_output(s, rel, name)?
+        if !found {
+            let ts = docs_clock_log()?
+            std.sys.Stdio.eprintln("[${ts}] [WARN] Script $name did not respond well to --help. Used fallback.")
+        }
+        text.push("## $name\n\n```text\n")
+        text.push(help_text)
+        text.push("\n```\n\n")
+        if show_logs {
+            let ts = docs_clock_log()?
+            out.push(docs_log_line(ts, "INFO", "Extracted help: $name"))
+        }
+    }
+    docs_write_atomic(out_path, text)?
+    if show_logs {
+        let ts = docs_clock_log()?
+        out.push(docs_log_line(ts, "INFO", "Help report written to $out_path"))
+    }
+}
+
+priv fn autopsy_output_report(mut out: str, s: Site, dry: bool, show_logs: bool) -> () needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let out_path = "${s.root}/bones/reports/autopsy-outputs.md"
+    if dry {
+        if show_logs {
+            let ts = docs_clock_log()?
+            out.push(docs_log_line(ts, "DRY-RUN", "Would generate output report at $out_path"))
+        }
+        return
+    }
+    let generated = docs_clock_utc_iso()?
+    let text = "---\ntitle: \"Rotkeeper Outputs Reference\"\ngenerated: \"$generated\"\ntemplate: \"rotkeeper-doc.html\"\n---\n\n# Script Outputs Reference\n\n"
+    let env = docs_layout_env(s)
+    let scripts = autopsy_scripts(s)
+    for rel in scripts {
+        let name = docs_basename(rel)
+        let full = "${s.root}/$rel"
+        let raw = if audit_is_file(full) { docs_read_text(full)? } else { "" }
+        let lines = docs_split_lines(raw)
+        let matches: Vec<(u64, str)> = []
+        for i in 0..lines.len() {
+            if autopsy_grep_match(lines[i]) {
+                matches.push((i + 1, lines[i].clone()))
+            }
+        }
+        if matches.is_empty() { continue }
+        text.push("## $name\n\n| Line | Operation | Resolved Path |\n|------|-----------|---------------|\n")
+        for pair in matches {
+            let num = pair.0
+            let original = docs_trim_leading_ws(pair.1)
+            let resolved = autopsy_resolve(original, env, s.root)
+            let simple = autopsy_fallback_op(original)
+            let final_path = autopsy_final_path(resolved)
+            text.push("| $num | `$simple` | `$final_path` |\n")
+        }
+        text.push("\n")
+    }
+    docs_write_atomic(out_path, text)?
+    if show_logs {
+        let ts = docs_clock_log()?
+        out.push(docs_log_line(ts, "INFO", "Output report written to $out_path"))
+    }
+}
+
+priv fn autopsy_command(s: Site, args: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let help_report = false
+    let output_report = false
+    let has_mode = false
+    let dry = false
+    let quiet = true
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--help-report" { help_report = true; has_mode = true }
+        else if a == "--output-report" { output_report = true; has_mode = true }
+        else if a == "--all" { help_report = true; output_report = true; has_mode = true }
+        else if a == "--dry-run" { dry = true }
+        else if a == "--verbose" { quiet = false }
+        else if a == "--quiet" { quiet = true }
+        else if a == "--debug" { quiet = false }
+        else if a == "--help" || a == "-h" || a == "--version" || a == "-v" {
+        }
+        i += 1
+    }
+    if dry { quiet = false }
+    let show_logs = !quiet
+    if !has_mode { help_report = true; output_report = true }
+    let out = ""
+    if help_report { autopsy_help_report(mut out, s, dry, show_logs)? }
+    if output_report { autopsy_output_report(mut out, s, dry, show_logs)? }
+    Outcome { text: move out, code: 0 }
+}

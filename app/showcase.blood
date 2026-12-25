@@ -1,0 +1,284 @@
+namespace rk
+
+priv fn showcase_theme_name(template_name: str) -> str {
+    let name = template_name.clone()
+    if name.ends_with(".html") { name = name[0..name.len() - 5].clone() }
+    if name.starts_with("theme-") { name = name[6..name.len()].clone() }
+    name
+}
+
+priv fn showcase_swatch(theme: str) -> str {
+    if theme == "brutal" { return "#111" }
+    if theme == "dark" { return "#1a1a2e" }
+    if theme == "kawaii" { return "#ffccf5" }
+    if theme == "light" { return "#fafafa" }
+    if theme == "overgrown" { return "#1e3a1e" }
+    if theme == "phosphor" { return "#0a0f0a" }
+    if theme == "spooky-dark" { return "#0f0f0f" }
+    if theme == "spooky-light" { return "#f5f0eb" }
+    if theme == "spooky" { return "#1a0f0f" }
+    if theme == "textpattern" { return "#ffffcc" }
+    "#2a2a2a"
+}
+
+priv fn showcase_display(template_name: str, theme: str) -> str {
+    if template_name.starts_with("theme-") && template_name.ends_with(".html") {
+        return theme.clone()
+    }
+    let name = template_name.clone()
+    if name.ends_with(".html") { name = name[0..name.len() - 5].clone() }
+    name
+}
+
+priv fn showcase_skip_var(name: str) -> bool {
+    name == "title" || name == "slug" || name == "template" || name == "body" || name == "endif" || name == "date" || name == "palette" || name == "assets_root"
+}
+
+priv fn showcase_found_vars(text: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == '$' {
+            let j = i + 1
+            while j < text.len() {
+                let c = text.byte(j)
+                if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' { j += 1 } else { break }
+            }
+            if j > i + 1 && j < text.len() && text.byte(j) == '$' {
+                found.push(text[i + 1..j].clone())
+                i = j + 1
+                continue
+            }
+        }
+        i += 1
+    }
+    docs_sort_unique(move found)
+}
+
+priv fn showcase_body() -> str {
+    r#"
+# Heading 1
+Through a terminal-driven, proactive embalming approach we can remain tomb-focused and artifact-directed, innovate and be an offline-first necropolis which facilitates static bash-readiness.
+
+## Heading 2
+Transforming turnkey phylacteries to dead-code 24/365 paradigms with benchmark archival channels implementing viral bash-rituals and flat-file action-items.
+
+### Heading 3
+While we take that action item strictly off-line and raise a fatal `trap_err` and remember to touch base as you think about the markdown fences outside of the crypt.
+
+#### Heading 4
+And seize B2B (Bash-to-Bone) orchestrators and re-envisioneer necromantic partnerships that evolve zero-hydration initiatives delivering synergistic dead-drops.
+
+##### Heading 5
+To incentivize CI/CD deliverables that leverage Oliver rituals to synergize bash-and-bone dropzones while facilitating one-to-one shell-scripts.
+
+###### Heading 6
+With revolutionary Frankenstein stitching that deliver viral payloads and grow decentralized supply-chains that expedite seamless embalming.
+
+---
+
+**Bold Text**: Transform back-end shell dependencies through a terminal-driven, proactive embalming approach we can remain tomb-focused and artifact-directed.
+
+*Italic Text*: Innovate and be an offline-first necropolis which facilitates static bash-readiness transforming turnkey phylacteries to dead-code 24/365 paradigms.
+
+> Blockquote:
+> With benchmark archival channels implementing viral bash-rituals and flat-file action-items while we take that action item strictly off-line and raise a fatal `trap_err`.
+>
+> And remember to touch base as you think about the markdown fences outside of the crypt and seize B2B (Bash-to-Bone) orchestrators.
+
+---
+
+### Unordered List
+* Re-envisioneer necromantic partnerships
+* Evolve zero-hydration initiatives delivering synergistic dead-drops
+* Incentivize CI/CD deliverables that leverage Oliver rituals
+
+### Ordered List
+1. Synergize bash-and-bone dropzones
+2. Facilitating one-to-one shell-scripts with revolutionary Frankenstein stitching
+3. Deliver viral payloads
+
+---
+
+### Code Block
+```bash
+echo "Transforming turnkey phylacteries to dead-code 24/365 paradigms."
+echo "With benchmark archival channels implementing viral bash-rituals."
+```
+
+### Table
+| Feature | Status | Impact |
+|---|---|---|
+| Terminal-driven | Active | Proactive embalming |
+| Offline-first | Enabled | Static bash-readiness |
+| B2B Orchestrators | Seized | Zero-hydration initiatives |
+
+---
+
+## Stress Testing
+
+### Nested Blockquotes & Fences
+
+> Level 1 blockquote
+>
+> > Level 2 blockquote
+> >
+> > ```bash
+> > echo "Nested fence!"
+> > ```
+> >
+> > > Level 3 blockquote
+
+### Side-by-Side Content Overflows
+
+#### Deeply Nested Lists
+* Level 1
+  * Level 2
+    * Level 3
+      * Level 4
+
+#### Massive Technical Table
+
+| Col 1 | Col 2 | Col 3 | Col 4 | Col 5 | Col 6 |
+|---|---|---|---|---|---|
+| A very long string that might cause overflow | Data | Data | Data | Data | Data |
+| Data | A very long string that might cause overflow | Data | Data | Data | Data |
+
+"#
+}
+
+priv fn showcase_gallery_source(templates: Vec<str>, count: u64) -> str {
+    let out = "---\ntitle: \"Theme Gallery — $count themes\"\ntemplate: \"rotkeeper-doc.html\"\ndescription: \"Preview gallery comparing every theme side by side\"\n---\n\n# Theme Gallery\n\nPreview every theme through the same content. Each card links to its full showcase page.\n\n<div style=\"display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 1.2rem; margin: 1.5rem 0;\">\n"
+    for tname in templates {
+        let theme = showcase_theme_name(tname)
+        let display = showcase_display(tname, theme)
+        let swatch = showcase_swatch(theme)
+        let sc_page = "showcase-$theme.html"
+        out.push("  <div style=\"border: 1px solid #333; border-radius: 8px; overflow: hidden; background: #fff;\">\n")
+        out.push("    <div style=\"height: 80px; background: $swatch; border-bottom: 1px solid #333;\"></div>\n")
+        out.push("    <div style=\"padding: 0.8rem;\">\n")
+        out.push("      <div style=\"font-weight: 600; font-family: monospace;\">$display</div>\n")
+        out.push("      <div style=\"font-size: 0.85em; color: #666;\">$tname</div>\n")
+        out.push("      <a href=\"$sc_page\" style=\"display: inline-block; margin-top: 0.5rem; font-size: 0.9em;\">View →</a>\n")
+        out.push("    </div>\n")
+        out.push("  </div>\n")
+    }
+    out.push("</div>\n\n> Generated by `rotkeeper.sh showcase` — $count themes. Run `bash rotkeeper.sh render` to refresh.\n")
+    out
+}
+
+priv fn showcase_gallery_html(templates: Vec<str>, count: u64) -> str {
+    let out = "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <title>Theme Gallery — $count themes</title>\n  <style>\n    body { font-family: system-ui, -apple-system, sans-serif; max-width: 1100px; margin: 2rem auto; padding: 0 1rem; color: #222; }\n    h1 { font-size: 1.8rem; margin-bottom: 0.2rem; }\n    .sub { color: #666; margin-bottom: 1.5rem; }\n    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 1.2rem; }\n    .card { border: 1px solid #333; border-radius: 8px; overflow: hidden; background: #fff; }\n    .swatch { height: 80px; border-bottom: 1px solid #333; }\n    .card-body { padding: 0.8rem; }\n    .name { font-weight: 600; font-family: monospace; }\n    .tmpl { font-size: 0.85em; color: #666; }\n    a { display: inline-block; margin-top: 0.5rem; font-size: 0.9em; color: #0366d6; text-decoration: none; }\n    a:hover { text-decoration: underline; }\n    .foot { margin-top: 2rem; font-size: 0.9em; color: #666; border-top: 1px solid #ddd; padding-top: 1rem; }\n  </style>\n</head>\n<body>\n  <h1>Theme Gallery</h1>\n  <div class=\"sub\">$count themes — preview every theme through the same content. Each card links to its full showcase page.</div>\n  <div class=\"grid\">\n"
+    for tname in templates {
+        let theme = showcase_theme_name(tname)
+        let display = showcase_display(tname, theme)
+        let swatch = showcase_swatch(theme)
+        let sc_page = "showcase-$theme.html"
+        out.push("    <div class=\"card\">\n")
+        out.push("      <div class=\"swatch\" style=\"background: $swatch;\"></div>\n")
+        out.push("      <div class=\"card-body\">\n")
+        out.push("        <div class=\"name\">$display</div>\n")
+        out.push("        <div class=\"tmpl\">$tname</div>\n")
+        out.push("        <a href=\"$sc_page\">View →</a>\n")
+        out.push("      </div>\n")
+        out.push("    </div>\n")
+    }
+    out.push("  </div>\n  <div class=\"foot\">Generated by <code>rotkeeper.sh showcase</code> — $count themes. Run <code>bash rotkeeper.sh render</code> to refresh. No JS, no CDN.</div>\n</body>\n</html>\n")
+    out
+}
+
+priv fn showcase_log(mut out: str, show_logs: bool, level: str, msg: str) -> () needs { std.sys.Clock } fails { std.sys.IoError } {
+    if show_logs {
+        let ts = docs_clock_log()?
+        out.push(docs_log_line(ts, level, msg))
+    }
+}
+
+priv fn showcase_command(s: Site, args: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let dry = false
+    let quiet = true
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--dry-run" { dry = true }
+        else if a == "--verbose" { quiet = false }
+        else if a == "--quiet" { quiet = true }
+        else if a == "--debug" { quiet = false }
+        else if a == "--help" || a == "-h" || a == "--version" || a == "-v" {
+        }
+        i += 1
+    }
+    if dry { quiet = false }
+    let show_logs = !quiet
+    let out = ""
+    showcase_log(mut out, show_logs, "INFO", "Initializing Gallery of the Damned showcase scanner...")?
+    let root = s.root
+    let content_dir = "$root/${s.dirs.content}"
+    let template_dir = "$root/${s.dirs.themes}"
+    let output_dir = "$root/${s.dirs.output}"
+    let showcase_dir = "$content_dir/showcase"
+    if !audit_is_dir(template_dir) {
+        fail error("Template directory not found: $template_dir")
+    }
+    if dry {
+        showcase_log(mut out, show_logs, "DRY-RUN", "Would ensure showcase directory exists: $showcase_dir")?
+    } else {
+        std.sys.Fs.make_dir_all(showcase_dir)?
+        showcase_log(mut out, show_logs, "INFO", "Ensured showcase directory exists: $showcase_dir")?
+    }
+    let names: Vec<str> = []
+    let entries = std.sys.Fs.list(template_dir)?
+    for e in entries {
+        if e.kind == .File && e.name.ends_with(".html") { names.push(e.name.clone()) }
+    }
+    let templates = docs_sort(move names)
+    let count: u64 = 0
+    for template_name in templates {
+        let theme_name = showcase_theme_name(template_name)
+        let target_file = "$showcase_dir/showcase-$theme_name.md"
+        showcase_log(mut out, show_logs, "INFO", "Scaffolding showcase page for template: $template_name -> $target_file")?
+        showcase_log(mut out, show_logs, "INFO", "Auditing template: $template_name")?
+        let template_path = "$template_dir/$template_name"
+        let raw = docs_read_text(template_path)?
+        let found_vars = showcase_found_vars(raw)
+        let frontmatter = "---\ntitle: \"Showcase — $theme_name\"\nslug: \"showcase-$theme_name\"\ntemplate: \"$template_name\""
+        for var in found_vars {
+            if showcase_skip_var(var) { continue }
+            if var == "description" {
+                if count % 2 == 0 {
+                    frontmatter.push("\ndescription: \"Programmatic description for $theme_name\"")
+                }
+                continue
+            }
+            frontmatter.push("\n$var: \"Dummy value for $var\"")
+        }
+        frontmatter.push("\n---")
+        if raw.len() == 0 {
+            fail error("Template $template_name is empty or missing — cannot render against it.")
+        }
+        showcase_log(mut out, show_logs, "INFO", "Template $template_name passed structural check (non-empty, readable).")?
+        if dry {
+            showcase_log(mut out, show_logs, "DRY-RUN", "Would scaffold showcase page: $target_file")?
+            count += 1
+            continue
+        }
+        let page = "$frontmatter\n${showcase_body()}"
+        docs_write_atomic(target_file, page)?
+        count += 1
+    }
+    let gallery_src = "$showcase_dir/index.md"
+    let gallery_out = "$output_dir/showcase/index.html"
+    if dry {
+        showcase_log(mut out, show_logs, "DRY-RUN", "Would generate gallery index: $gallery_src and $gallery_out ($count themes)")?
+    } else {
+        let src_text = showcase_gallery_source(templates.clone(), count)
+        docs_write_atomic(gallery_src, src_text)?
+        showcase_log(mut out, show_logs, "INFO", "Gallery source written to $gallery_src")?
+        let html_text = showcase_gallery_html(templates, count)
+        docs_write_atomic(gallery_out, html_text)?
+        showcase_log(mut out, show_logs, "INFO", "Gallery output written to $gallery_out")?
+    }
+    let rel_out = docs_strip_root(root, gallery_out)
+    out.push("✓ showcase: $count themes — open $rel_out\n")
+    Outcome { text: move out, code: 0 }
+}
