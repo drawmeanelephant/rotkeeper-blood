@@ -1,2 +1,0 @@
-ERROR: Native preflight failed: render_profile 'xhtml' is not supported by the native renderer (only html)
-Native preflight: FAIL.

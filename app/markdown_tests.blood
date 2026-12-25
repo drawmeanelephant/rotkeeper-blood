@@ -117,3 +117,16 @@ test "tilde fences keep comments, highlights and callouts literal" {
     let got = markdown("~~~md\n%%canary%%\n==x==\n> [!note] T\n~~~\n%%secret%%", ext)?
     assert got == "<pre><code class=\"language-md\">%%canary%%\n==x==\n&gt; [!note] T\n</code></pre>\n"
 }
+
+test "xhtml profile rejects raw HTML and allows safe markdown" {
+    let ext: Vec<str> = ["comments", "highlights", "callouts"]
+    assert markdown_profile("# T\n\nText & more.\n\n---\n\nline  \nbreak\n\n![alt](i.png)\n\n[x](<a>)\n\n<https://example.com>\n", ext, "xhtml")? == markdown("# T\n\nText & more.\n\n---\n\nline  \nbreak\n\n![alt](i.png)\n\n[x](<a>)\n\n<https://example.com>\n", ext)?
+    assert markdown_profile("![<b>x</b>](i.png)", ext, "xhtml")? == "<p><img src=\"i.png\" alt=\"&lt;b&gt;x&lt;/b&gt;\" /></p>\n"
+    assert markdown_profile("%%<b>x</b>%%\npublic", ext, "xhtml")? == "<p>\npublic</p>\n"
+    assert markdown_profile("`<b>x</b>`\n\n```\n<div>x</div>\n```", ext, "xhtml")?.contains("&lt;b&gt;x&lt;/b&gt;")
+    for bad in ["<div>x</div>", "a <b>x</b> b", "<!-- c -->", "# <b>x</b>", "[<b>x</b>](u)", "| a |\n| - |\n| <b>x</b> |", "==<b>x</b>==", "> [!note] <b>x</b>\n> body"] {
+        let msg = markdown_profile(bad, ext, "xhtml") catch { Problem { message } => message }
+        assert msg.contains("RawHtmlNotXmlWellFormed")
+    }
+    assert markdown_profile("<b>x</b>", ext, "html")? == "<p><b>x</b></p>\n"
+}

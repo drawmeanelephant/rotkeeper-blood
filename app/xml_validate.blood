@@ -1,0 +1,369 @@
+namespace rk
+
+priv const XML_NS: str = "http://www.w3.org/XML/1998/namespace"
+
+priv struct NsBinding {
+    priv prefix: str,
+    priv uri: str,
+}
+
+priv struct XmlState {
+    priv stack: Vec<str> = [],
+    priv marks: Vec<u64> = [],
+    priv bindings: Vec<NsBinding> = [],
+    priv root_seen: bool = false,
+    priv xml_decl_seen: bool = false,
+    priv doctype_seen: bool = false,
+    priv entities: Vec<str> = [],
+}
+
+priv fn is_xml_space_byte(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+priv fn all_xml_space(b: [u8]) -> bool {
+    for i in 0..b.len {
+        if !is_xml_space_byte(b[i]) { return false }
+    }
+    true
+}
+
+priv fn starts_at(b: [u8], pos: u64, lit: str) -> bool {
+    if pos + lit.len > b.len { return false }
+    for k in 0..lit.len {
+        if b[pos + k] != lit.byte(k) { return false }
+    }
+    true
+}
+
+priv fn find_byte(b: [u8], from: u64, needle: u8) -> Option<u64> {
+    let i = from
+    while i < b.len {
+        if b[i] == needle { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn contains_bytes(b: [u8], lit: str) -> bool {
+    if lit.len == 0 { return true }
+    if b.len < lit.len { return false }
+    let i: u64 = 0
+    while i + lit.len <= b.len {
+        if starts_at(b, i, lit) { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn is_xml_char_cp(cp: u64) -> bool {
+    cp == 9 || cp == 10 || cp == 13
+        || (cp >= 0x20 && cp <= 0xD7FF)
+        || (cp >= 0xE000 && cp <= 0xFFFD)
+        || (cp >= 0x10000 && cp <= 0x10FFFF)
+}
+
+priv fn check_qname(name: [u8], what: str, at: u64) fails { Problem } {
+    if name.len == 0 { fail error("$what has an empty name at byte $at") }
+    if name[0] == ':' || name[name.len - 1] == ':' {
+        fail error("$what has an invalid qualified name at byte $at")
+    }
+    let colons: u64 = 0
+    for i in 0..name.len {
+        if name[i] == ':' { colons += 1 }
+    }
+    if colons > 1 { fail error("$what has more than one namespace separator at byte $at") }
+}
+
+priv fn check_entities(raw: [u8], entities: Vec<str>, at: u64) fails { Problem } {
+    let i: u64 = 0
+    while i < raw.len {
+        if raw[i] != '&' {
+            i += 1
+            continue
+        }
+        let start = i
+        if starts_at(raw, i + 1, "amp;") || starts_at(raw, i + 1, "lt;")
+            || starts_at(raw, i + 1, "gt;") || starts_at(raw, i + 1, "quot;")
+            || starts_at(raw, i + 1, "apos;")
+        {
+            let semi = find_byte(raw, i + 1, ';') ?? raw.len
+            i = semi + 1
+            continue
+        }
+        if i + 1 < raw.len && raw[i + 1] == '#' {
+            let j = i + 2
+            let hex = j < raw.len && raw[j] == 'x'
+            if hex { j += 1 }
+            let digits_start = j
+            let val: u64 = 0
+            while j < raw.len {
+                let b = raw[j]
+                let d: u64 = if hex {
+                    if b >= '0' && b <= '9' { (b - '0').to_u64() }
+                    else if b >= 'a' && b <= 'f' { (b - 'a' + 10).to_u64() }
+                    else if b >= 'A' && b <= 'F' { (b - 'A' + 10).to_u64() }
+                    else { break }
+                } else {
+                    if b >= '0' && b <= '9' { (b - '0').to_u64() } else { break }
+                }
+                if val <= 0x10FFFF {
+                    val = val * (if hex { 16 } else { 10 }) + d
+                }
+                j += 1
+            }
+            if j == digits_start || j >= raw.len || raw[j] != ';' || !is_xml_char_cp(val) {
+                fail error("invalid character reference at byte ${at + start}")
+            }
+            i = j + 1
+            continue
+        }
+        let j = i + 1
+        while j < raw.len && raw[j] != ';' && !is_xml_space_byte(raw[j]) && raw[j] != '&' && raw[j] != '<' {
+            j += 1
+        }
+        if j >= raw.len || raw[j] != ';' || j == i + 1 {
+            fail error("invalid entity reference at byte ${at + start}")
+        }
+        let name = std.text.from_utf8_lossy(raw[i + 1..j])
+        if !entities.contains(name) {
+            fail error("unknown entity '&$name;' at byte ${at + start}")
+        }
+        i = j + 1
+    }
+}
+
+priv fn resolve_prefix(bindings: Vec<NsBinding>, prefix: str) -> Option<str> {
+    if prefix == "xml" { return .Some(XML_NS.clone()) }
+    let i = bindings.len()
+    while i > 0 {
+        i -= 1
+        let .Some(b) = bindings.get_cloned(i) else { continue }
+        if b.prefix == prefix {
+            if b.uri == "" { return .None }
+            return .Some(b.uri.clone())
+        }
+    }
+    .None
+}
+
+priv fn collect_doctype_entities(content: [u8], mut entities: Vec<str>) {
+    let i: u64 = 0
+    while i + 8 <= content.len {
+        if starts_at(content, i, "<!ENTITY") {
+            let j = i + 8
+            while j < content.len && is_xml_space_byte(content[j]) { j += 1 }
+            if j < content.len && content[j] == '%' {
+                i = j + 1
+                continue
+            }
+            let start = j
+            while j < content.len && !is_xml_space_byte(content[j]) && content[j] != '>' { j += 1 }
+            if j > start {
+                let name = std.text.from_utf8_lossy(content[start..j])
+                if !entities.contains(name) { entities.push(move name) }
+            }
+            i = j
+            continue
+        }
+        i += 1
+    }
+}
+
+priv fn pop_bindings(mut st: XmlState, mark: u64) {
+    while st.bindings.len() > mark {
+        let _ = st.bindings.pop() ?? NsBinding { prefix: "", uri: "" }
+    }
+}
+
+priv fn process_element(token: xml.Token, buf: [u8], mut st: XmlState, is_empty: bool) fails { Problem } {
+    let qname = token.qualified(buf)
+    check_qname(qname, "element", token.start)?
+    let mark = st.bindings.len()
+    let attrs = token.attrs(buf)
+    loop {
+        let attr = attrs.next(buf) ?? break
+        let aq = attr.qualified(buf)
+        check_qname(aq, "attribute", token.start)?
+        let prefix = attr.prefix(buf)
+        let local = attr.local(buf)
+        if prefix.len == 0 && std.bytes.eq(local, "xmlns") {
+            let uri = attr.value(buf)
+            st.bindings.push(NsBinding { prefix: "", uri: move uri })
+        } else if std.bytes.eq(prefix, "xmlns") {
+            if std.bytes.eq(local, "xmlns") {
+                fail error("the xmlns prefix cannot be declared at byte ${token.start}")
+            }
+            let uri = attr.value(buf)
+            if std.bytes.eq(local, "xml") && uri != XML_NS {
+                fail error("the xml prefix must bind to the XML namespace at byte ${token.start}")
+            }
+            if !std.bytes.eq(local, "xml") && uri == XML_NS {
+                fail error("only the xml prefix may bind to the XML namespace at byte ${token.start}")
+            }
+            let p = std.text.from_utf8_lossy(local)
+            st.bindings.push(NsBinding { prefix: move p, uri: move uri })
+        }
+    }
+    let eprefix = token.prefix(buf)
+    if eprefix.len > 0 {
+        if std.bytes.eq(eprefix, "xmlns") {
+            fail error("element '${std.text.from_utf8_lossy(qname)}' uses the reserved xmlns prefix at byte ${token.start}")
+        }
+        let p = std.text.from_utf8_lossy(eprefix)
+        if resolve_prefix(st.bindings, p).is_none() {
+            fail error("unbound namespace prefix '$p' on element '${std.text.from_utf8_lossy(qname)}' at byte ${token.start}")
+        }
+    }
+    let seen: Vec<str> = []
+    let attrs2 = token.attrs(buf)
+    loop {
+        let attr = attrs2.next(buf) ?? break
+        let aq = attr.qualified(buf)
+        let prefix = attr.prefix(buf)
+        let local = attr.local(buf)
+        let is_decl = (prefix.len == 0 && std.bytes.eq(local, "xmlns")) || std.bytes.eq(prefix, "xmlns")
+        let raw = attr.raw_value(buf)
+        check_entities(raw, st.entities, token.start)?
+        if is_decl { continue }
+        let expanded = if prefix.len > 0 {
+            let p = std.text.from_utf8_lossy(prefix)
+            let .Some(uri) = resolve_prefix(st.bindings, p) else {
+                fail error("unbound namespace prefix '$p' on attribute '${std.text.from_utf8_lossy(aq)}' at byte ${token.start}")
+            }
+            "${uri} ${std.text.from_utf8_lossy(local)}"
+        } else {
+            std.text.from_utf8_lossy(local)
+        }
+        if seen.contains(expanded) {
+            fail error("duplicate attribute '${std.text.from_utf8_lossy(aq)}' at byte ${token.start}")
+        }
+        seen.push(move expanded)
+    }
+    if is_empty {
+        pop_bindings(mut st, mark)
+    } else {
+        st.stack.push(std.text.from_utf8_lossy(qname))
+        st.marks.push(mark)
+    }
+}
+
+priv fn xml_fault_text(fault: xml.Fault) -> str {
+    match fault {
+        .MissingName => "missing name",
+        .BadName => "bad name",
+        .MissingEquals => "missing equals",
+        .MissingQuote => "missing quote",
+        .BadAttribute => "bad attribute",
+        .BadMarkup => "bad markup",
+        .InvalidComment => "invalid comment",
+        .InvalidPi => "invalid processing instruction",
+        .UnexpectedCdataEnd => "unexpected CDATA end",
+        .InvalidUtf8 => "invalid UTF-8",
+        .InvalidChar => "invalid XML character",
+    }
+}
+
+pub fn validate_xml(input: [u8]) -> () fails { Problem } {
+    let start: u64 = 0
+    if input.len >= 3 && input[0] == 0xEF && input[1] == 0xBB && input[2] == 0xBF { start = 3 }
+    let data = input[start..input.len]
+    let s = xml.Scanner.new()
+    s.push(data)
+    s.finish()
+    let st = XmlState {}
+    loop {
+        let step = s.next() catch {
+            xml.Error.Malformed { at, fault } => fail error("malformed XML at byte $at (${xml_fault_text(fault)})"),
+            xml.Error.Truncated { at } => fail error("truncated XML at byte $at"),
+            xml.Error.TooLarge { at, cap } => fail error("XML token too large at byte $at (limit $cap)"),
+            xml.Error.TooManyAttributes { at, cap } => fail error("too many attributes at byte $at (limit $cap)"),
+            xml.Error.WrongState { at } => fail error("XML scanner state error at byte $at"),
+        }
+        if step is .Eof { break }
+        if step is .NeedMore { fail error("truncated XML document") }
+        let .Token { token } = step else { continue }
+        if token.kind is .Text {
+            let content = token.content(data)
+            if st.stack.len() == 0 {
+                if !all_xml_space(content) {
+                    fail error("text outside the root element at byte ${token.start}")
+                }
+            } else {
+                check_entities(content, st.entities, token.start)?
+            }
+            continue
+        }
+        if token.kind is .StartTag || token.kind is .EmptyTag {
+            if st.stack.len() == 0 {
+                if st.root_seen {
+                    fail error("multiple root elements at byte ${token.start}")
+                }
+                st.root_seen = true
+            }
+            process_element(token, data, mut st, token.kind is .EmptyTag)?
+            continue
+        }
+        if token.kind is .EndTag {
+            let qname = token.qualified(data)
+            check_qname(qname, "end tag", token.start)?
+            if st.stack.len() == 0 {
+                fail error("unexpected closing tag '${std.text.from_utf8_lossy(qname)}' at byte ${token.start}")
+            }
+            let top = st.stack.pop() ?? ""
+            if !std.bytes.eq(qname, top) {
+                fail error("mismatched closing tag '${std.text.from_utf8_lossy(qname)}', expected '</$top>' at byte ${token.start}")
+            }
+            let mark = st.marks.pop() ?? 0
+            pop_bindings(mut st, mark)
+            continue
+        }
+        if token.kind is .Cdata {
+            if st.stack.len() == 0 {
+                fail error("CDATA outside the root element at byte ${token.start}")
+            }
+            continue
+        }
+        if token.kind is .Comment { continue }
+        if token.kind is .Pi {
+            let target = token.qualified(data)
+            let target_lower = lower(std.text.from_utf8_lossy(target))
+            if target_lower == "xml" {
+                if !std.bytes.eq(target, "xml") {
+                    fail error("reserved processing instruction target at byte ${token.start}")
+                }
+                if token.start != 0 || st.xml_decl_seen || st.root_seen {
+                    fail error("XML declaration must be the first token at byte ${token.start}")
+                }
+                let content = token.content(data)
+                if !contains_bytes(content, "version") || !(contains_bytes(content, "1.0") || contains_bytes(content, "1.1")) {
+                    fail error("XML declaration must specify version 1.0 or 1.1 at byte ${token.start}")
+                }
+                st.xml_decl_seen = true
+            }
+            continue
+        }
+        if token.kind is .Declaration {
+            let name = token.qualified(data)
+            if !std.bytes.eq(name, "DOCTYPE") {
+                fail error("unsupported XML declaration '${std.text.from_utf8_lossy(name)}' at byte ${token.start}")
+            }
+            if st.root_seen {
+                fail error("DOCTYPE after the root element at byte ${token.start}")
+            }
+            if st.doctype_seen {
+                fail error("multiple DOCTYPE declarations at byte ${token.start}")
+            }
+            st.doctype_seen = true
+            collect_doctype_entities(token.content(data), mut st.entities)
+            continue
+        }
+    }
+    if st.stack.len() > 0 {
+        let top = st.stack.get(st.stack.len() - 1) ?? ""
+        fail error("unclosed element <$top>")
+    }
+    if !st.root_seen {
+        fail error("no root element")
+    }
+}

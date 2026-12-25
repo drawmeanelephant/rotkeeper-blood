@@ -5,8 +5,8 @@ Usage:
 
 Description:
   Reports whether the native Markdown and Textile renderer is ready: validates
-  the site configuration, supported input format, render profile and markdown
-  extensions, and smoke-renders a one-heading document in memory. This is
+  the site configuration, supported input format, HTML/XHTML render profile and
+  markdown extensions, and smoke-renders a one-heading document in memory. This is
   the single renderer health check; render routes through the same check.
 
 Options:
