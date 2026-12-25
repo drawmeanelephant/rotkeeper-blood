@@ -10,18 +10,56 @@ permissions:
 
 jobs:
   native:
-    runs-on: macos-15
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    continue-on-error: ${{ matrix.optional }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS 15 arm64
+            os: macos-15
+            archive: blood-0.0.19-macos-arm64.tar.gz
+            sha256: 7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
+            optional: false
+          - name: Linux x86-64-v3
+            os: ubuntu-latest
+            archive: blood-0.0.19-linux-x86_64.tar.gz
+            sha256: 1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
+            optional: false
+          - name: Linux arm64 (optional)
+            os: ubuntu-24.04-arm
+            archive: blood-0.0.19-linux-arm64.tar.gz
+            sha256: 248d179c4d42c238a05ab8508b5de2c9ee32782290532274e8056393e46d1e90
+            optional: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Install Clang 16+
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          if ! command -v clang >/dev/null || [ "$(clang -dumpversion | cut -d. -f1)" -lt 16 ]; then
+            sudo apt-get update
+            sudo apt-get install -y clang
+          fi
+          clang --version
       - name: Install verified Blood 0.0.19
+        env:
+          BLOOD_ARCHIVE: ${{ matrix.archive }}
+          BLOOD_SHA256: ${{ matrix.sha256 }}
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
-          curl --fail --silent --show-error --location --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-macos-arm64.tar.gz -o blood.tar.gz
-          echo '7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128  blood.tar.gz' | shasum -a 256 -c -
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/anomalyco/blood/releases/download/v0.0.19/$BLOOD_ARCHIVE" -o blood.tar.gz
+          if command -v sha256sum >/dev/null; then
+            echo "$BLOOD_SHA256  blood.tar.gz" | sha256sum -c -
+          else
+            echo "$BLOOD_SHA256  blood.tar.gz" | shasum -a 256 -c -
+          fi
           mkdir toolchain
           tar -xzf blood.tar.gz -C toolchain
           echo "$RUNNER_TEMP/toolchain" >> "$GITHUB_PATH"
@@ -32,10 +70,23 @@ jobs:
           git init -q "$RUNNER_TEMP/blood-src"
           git -C "$RUNNER_TEMP/blood-src" fetch --depth=1 https://github.com/anomalyco/blood.git "$revision"
           echo "BLOOD_SRC=$RUNNER_TEMP/blood-src" >> "$GITHUB_ENV"
+      - name: Fetch pinned reference site
+        run: |
+          set -euo pipefail
+          revision=df9918a323832e0c63de133557b874d31d1fe4c6
+          git init -q "$RUNNER_TEMP/rotkeeper"
+          git -C "$RUNNER_TEMP/rotkeeper" fetch --depth=1 https://github.com/drawmeanelephant/rotkeeper.git "$revision"
+          echo "ROTKEEPER_SRC=$RUNNER_TEMP/rotkeeper" >> "$GITHUB_ENV"
       - name: Compile and test all layouts
         run: |
           make test
           make check
           make integration
           ./rotkeeper-blood --version
-          otool -L rotkeeper-blood
+          if [ "$RUNNER_OS" = "macOS" ]; then otool -L rotkeeper-blood; else ldd rotkeeper-blood; fi
+          ls -l rotkeeper-blood
+          if command -v sha256sum >/dev/null; then sha256sum rotkeeper-blood; else shasum -a 256 rotkeeper-blood; fi
+      - name: Verify two independent builds
+        run: make reproduce
+      - name: Measure release benchmarks
+        run: make benchmark

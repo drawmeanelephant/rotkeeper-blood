@@ -1,6 +1,7 @@
 BLOOD_SRC ?= ../blood
 BLOOD_REV := 65f0680bede8952f5e9ae001df9446efc284dfcc
-.PHONY: build test check prepare
+PREFIX ?= /usr/local
+.PHONY: build test check prepare install
 build: prepare
 	blood build rk.main -o rotkeeper-blood
 test: prepare
@@ -20,8 +21,15 @@ vendor/$(BLOOD_REV):
 	rm -rf vendor/pkg/diff/test
 	touch $@
 
-.PHONY: integration differential
+.PHONY: integration differential benchmark reproduce
 integration: build
 	python3 tests/integration.py
 differential: build
 	DIFFERENTIAL=1 python3 tests/integration.py
+benchmark: build
+	python3 tests/benchmarks.py
+reproduce:
+	BLOOD_SRC="$(BLOOD_SRC)" python3 tests/reproducibility.py
+install: build
+	install -d "$(DESTDIR)$(PREFIX)/bin"
+	install -m 0755 rotkeeper-blood "$(DESTDIR)$(PREFIX)/bin/rotkeeper-blood"
