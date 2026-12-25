@@ -1,7 +1,7 @@
 namespace rk
 
 priv fn load_page(s: Site, name: str) -> Page needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
-    let stem = name[0..name.len() - 3].clone()
+    let stem = source_stem(name)
     let page = frontmatter(read("${s.root}/${s.dirs.content}/$name")?, name)?
     let soul = "bones/meta/$stem.soul.md"
     if inspect(s.root, soul)? is .Some(.File) {
@@ -32,7 +32,7 @@ priv fn replace_nav(html: str, slot: str, nav: str) -> str {
 }
 
 priv fn page_html(s: Site, name: str, inventory: Vec<DocEntry>) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
-    let stem = name[0..name.len() - 3].clone()
+    let stem = source_stem(name)
     let doc_rel = "${stem}.html"
     let is_doc = name.starts_with("docs/") || name.starts_with("help/")
     let page = load_page(s, name)?
@@ -70,7 +70,11 @@ priv fn page_html(s: Site, name: str, inventory: Vec<DocEntry>) -> str needs { s
         for k in page.fields.keys_view() { cleaned.insert(k.clone(), redact(page.fields.get(k) ?? "", false)?) }
         page.fields = move cleaned
     }
-    let rendered = markdown(page.body, s.extensions)?
+    let rendered = if name.ends_with(".textile") || (name.ends_with(".md") && s.format == "textile") {
+        textile(page.body)?
+    } else {
+        markdown(page.body, s.extensions)?
+    }
     let body = if is_doc {
         let doc_nav = doc_navigation(inventory, doc_rel, title)
         let doc_body = doc_nav.before.clone()
@@ -111,13 +115,13 @@ priv fn source_stem(name: str) -> str {
 }
 
 priv fn render(s: Site, selection: Vec<str>, dry: bool, verbose: bool) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Problem, std.sys.IoError } {
-    if s.format != "markdown" { fail error("input_format '${s.format_raw}' is not supported by the native renderer (only markdown)") }
+    if s.format != "markdown" && s.format != "textile" { fail error("input_format '${s.format_raw}' is not supported by the native renderer (only markdown and textile)") }
     if s.profile != "html" { fail error("render_profile '${s.profile_raw}' is not supported by the native renderer (only html)") }
     let l = s.dirs
     let base = "${s.root}/${l.content}"
     let sources = files(base)?
     for requested in selection {
-        if !relative(requested) || !requested.ends_with(".md") || !sources.contains(requested) { fail error("expected an existing Markdown path under ${l.content}: $requested") }
+        if !relative(requested) || !(requested.ends_with(".md") || requested.ends_with(".textile")) || !sources.contains(requested) { fail error("expected an existing Markdown or Textile path under ${l.content}: $requested") }
     }
     let planned: Vec<str> = []
     for name in sources {
@@ -138,7 +142,7 @@ priv fn render(s: Site, selection: Vec<str>, dry: bool, verbose: bool) -> str ne
         expected.push(target.clone())
     }
     for name in planned {
-        if name.ends_with(".textile") || name.ends_with(".cook") { fail error("$name: unsupported input, select a Markdown file with --page") }
+        if name.ends_with(".cook") { fail error("$name: unsupported input (cooklang is not supported by the native renderer)") }
     }
     let inventory: Vec<DocEntry> = []
     for name in planned {
@@ -169,7 +173,7 @@ priv fn render(s: Site, selection: Vec<str>, dry: bool, verbose: bool) -> str ne
         }
         pages.insert(move target, move html)
     }
-    if pages.is_empty() { fail error("no Markdown sources in $base") }
+    if pages.is_empty() { fail error("no Markdown or Textile sources in $base") }
     let full_build = selection.is_empty()
     let marked = output_is_generated(s)?
     let expected_set: Set<str> = Set.new()

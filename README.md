@@ -2,7 +2,7 @@
 
 [![Native checks](https://github.com/drawmeanelephant/rotkeeper-blood/actions/workflows/native.yml/badge.svg)](https://github.com/drawmeanelephant/rotkeeper-blood/actions/workflows/native.yml)
 
-**Rotkeeper Blood** is a native reimplementation of [Rotkeeper](https://github.com/drawmeanelephant/rotkeeper) in [Blood](https://blood-lang.org/). It renders Markdown sites offline through existing Rotkeeper themes. The development binary supports `preflight`, `status`, `render` and `assets`. Sites that require other formats or most operational commands still need the original implementation.
+**Rotkeeper Blood** is a native reimplementation of [Rotkeeper](https://github.com/drawmeanelephant/rotkeeper) in [Blood](https://blood-lang.org/). It renders Markdown and Textile sites offline through existing Rotkeeper themes. The development binary supports `preflight`, `status`, `render` and `assets`. Sites that require other formats or most operational commands still need the original implementation.
 
 [Roadmap](ROADMAP.md) · [Compatibility](COMPATIBILITY.md) · [Milestones](https://github.com/drawmeanelephant/rotkeeper-blood/milestones) · [Contributing](CONTRIBUTING.md)
 
@@ -12,14 +12,14 @@ Bones hold system state, Home belongs to the author, and Output holds generated 
 
 ## When can Blood replace Bash?
 
-**For Markdown previews, it already can.** Rotkeeper stays the publishing system. Blood replaces the Bash dispatcher and its pipelines one workflow at a time. The goal is one offline executable that uses Blood libraries directly. We leave general-purpose Unix utilities to upstream Blood. We don’t build shims, invoke Blood CLI tools or fall back to Bash.
+**For Markdown and Textile previews, it already can.** Rotkeeper stays the publishing system. Blood replaces the Bash dispatcher and its pipelines one workflow at a time. The goal is one offline executable that uses Blood libraries directly. We leave general-purpose Unix utilities to upstream Blood. We don’t build shims, invoke Blood CLI tools or fall back to Bash.
 
 ### Rotkeeper workflows
 
 Check a workflow off when it passes isolated tests with no external commands available. See the [compatibility matrix](COMPATIBILITY.md) for exact coverage.
 
-- [x] Discover crypt, busy and sterile layouts, parse YAML configuration and frontmatter, run a Markdown smoke test and report basic status.
-- [x] Preview Markdown through existing themes, rewrite links, copy assets and record selected pages. All 133 HTML body comparisons pass. All 132 complete pages match the reference on an equivalent source inventory; 47 match the full 137-page reference build, with the other 85 docs pages differing only by the three excluded docs pages in the reference navigation inventory.
+- [x] Discover crypt, busy and sterile layouts, parse YAML configuration and frontmatter, run a Markdown/Textile smoke test and report basic status.
+- [x] Preview Markdown and Textile through existing themes, rewrite links, copy assets and record selected pages. All 135 HTML body comparisons pass (133 Markdown and 2 Textile). All 134 complete pages match the reference on an equivalent source inventory; 47 match the full 137-page reference build, with the other 87 docs pages differing only by the one excluded docs page in the reference navigation inventory.
 - [x] Restore [navigation and heading anchors](https://github.com/drawmeanelephant/rotkeeper-blood/issues/1) on the 86 differing docs and help pages.
 - [ ] **Next** — Verify [private comments and Markdown boundaries](https://github.com/drawmeanelephant/rotkeeper-blood/issues/4) and [template and metadata behavior](https://github.com/drawmeanelephant/rotkeeper-blood/issues/5).
 - [x] Mirror assets and maintain the [checksum ledger](https://github.com/drawmeanelephant/rotkeeper-blood/issues/2).
@@ -47,7 +47,7 @@ Blood already ships related apps for search, filtering, sorting, checksums and c
 
 ### What if an Oliver feature never comes over?
 
-A Markdown site can switch once its own workflows pass. **Cooklang support is undecided and may never ship.** We’ll evaluate [recipes](https://github.com/drawmeanelephant/rotkeeper-blood/issues/14) and Oliver-specific extensions individually. [Textile](https://github.com/drawmeanelephant/rotkeeper-blood/issues/13) and [XHTML](https://github.com/drawmeanelephant/rotkeeper-blood/issues/15) are separate follow-up work. The 137-page reference build measures coverage. It does not define release readiness.
+A Markdown or Textile site can switch once its own workflows pass. **Cooklang support is undecided and may never ship.** We’ll evaluate [recipes](https://github.com/drawmeanelephant/rotkeeper-blood/issues/14) and Oliver-specific extensions individually. [Textile](https://github.com/drawmeanelephant/rotkeeper-blood/issues/13) is supported natively; [XHTML](https://github.com/drawmeanelephant/rotkeeper-blood/issues/15) is separate follow-up work. The 137-page reference build measures coverage. It does not define release readiness.
 
 For now, keep using the original pipeline for sites that require unsupported formats. An unfiltered native build rejects those inputs before publishing. Use `--page` for an explicit preview. See [how we decide what to support](ROADMAP.md#renderer-scope).
 
@@ -88,6 +88,6 @@ cd "$site"
 printf '%s\n' "$site/output/index.html"
 ```
 
-Run from anywhere inside a configured site. Repeat `--page` for content-relative Markdown files or omit it to build a Markdown-only HTML site. A selected preview links to other pages by their usual names. Unselected pages may be missing, and a selected preview does not prune stale output or remove manifest entries. The original mixed-format site still requires the reference implementation for a complete build.
+Run from anywhere inside a configured site. Repeat `--page` for content-relative Markdown or Textile files or omit it to build a Markdown/Textile HTML site. A selected preview links to other pages by their usual names. Unselected pages may be missing, and a selected preview does not prune stale output or remove manifest entries. The original mixed-format site still requires the reference implementation for a complete build because of its Cooklang recipes and XHTML profile page.
 
 Use trusted content and templates in an isolated copy. Raw HTML is enabled. Rendering replaces selected output files, copies all assets and updates bones/manifest.txt. Real `render` and `assets` runs write an empty `.rotkeeper-generated` marker in the output root; stale `.html` pages and stale files under `output/assets/` are pruned only from a marked tree, and author source files and non-HTML output files survive. A full marked build reconciles page entries in `bones/manifest.txt`; a `--page` preview does not prune or remove entries. `assets` mirrors the source asset tree, writes `bones/asset-manifest.yaml` and a timestamped report, and rotates the previous ledger into `bones/archive/`. A dry run validates the plan in memory and writes nothing. Status reports environment and version provenance, content counts, freshness and configuration in human, `--short` and `--json` forms; Git, script, binder and archive probes are explicitly marked unsupported. Preflight validates configuration, readiness, extensions, format and profile and smoke-renders in memory. The commands accept `--verbose` and `--dry-run`. Help and version work outside a site.

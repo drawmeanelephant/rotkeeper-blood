@@ -1,0 +1,68 @@
+namespace rk
+
+test "textile headings, paragraphs and hard breaks" {
+    assert textile("h1. One\n\np. Two\n\nh6. Six")? == "<h1>One</h1>\n<p>Two</p>\n<h6>Six</h6>\n"
+    assert textile("p. one\ntwo")? == "<p>one<br />\ntwo</p>\n"
+    assert textile("h1. One\ntwo")? == "<h1>One</h1>\n<p>two</p>\n"
+    assert textile("h0. zero")? == "<p>h0. zero</p>\n"
+    assert textile("h1.")? == "<p>h1.</p>\n"
+}
+
+test "textile emphasis, nesting and typography" {
+    assert textile("*bold* _em_ **b** __i__ -del- +ins+ ^sup^ ~sub~ %span% ??cite?? ++big++ --small--")? == "<p><strong>bold</strong> <em>em</em> <b>b</b> <i>i</i> <del>del</del> <ins>ins</ins> <sup>sup</sup> <sub>sub</sub> <span>span</span> <cite>cite</cite> <big>big</big> <small>small</small></p>\n"
+    assert textile("*_bold italics_* and _*the other way*_ and *_nested _double_ depth_*")? == "<p><strong><em>bold italics</em></strong> and <em><strong>the other way</strong></em> and <strong><em>nested <em>double</em> depth</em></strong></p>\n"
+    assert textile("Hello & <world> \"quote\" -- dash - en ... 2x4 (c) (tm)")? == "<p>Hello &amp; &lt;world&gt; “quote” — dash – en … 2×4 © ™</p>\n"
+    assert textile("site's workflow's")? == "<p>site’s workflow’s</p>\n"
+    assert textile("{c|} {L-} {Y=} {A'} {a\"} {1/4} {*} {:)} {:(}")? == "<p>¢ £ ¥ Á ä ¼ • ☺ ☹</p>\n"
+}
+
+test "textile code spans and escaping" {
+    assert textile("a @code & <x> \"q\"@ b")? == "<p>a <code>code &amp; &lt;x&gt; &quot;q&quot;</code> b</p>\n"
+    assert textile("raw <b>html</b>")? == "<p>raw &lt;b&gt;html&lt;/b&gt;</p>\n"
+    assert textile("==raw <b>html</b>==")? == "<p>raw &lt;b&gt;html&lt;/b&gt;</p>\n"
+}
+
+test "textile links, titles, aliases and rewriting" {
+    assert textile("\"link\":foo.md \"title link (T)\":bar.textile")? == "<p><a href=\"foo.html\">link</a> <a href=\"bar.html\" title=\"T\">title link</a></p>\n"
+    assert textile("\"Reader, it links.\":https://opencode.ai")? == "<p><a href=\"https://opencode.ai\">Reader, it links.</a></p>\n"
+    assert textile("\"workflow's local asset depth rule\":workflow.html#local-assets")? == "<p><a href=\"workflow.html#local-assets\">workflow’s local asset depth rule</a></p>\n"
+    assert textile("[alias]https://example.com\n\"text\":alias")? == "<p><a href=\"https://example.com\">text</a></p>\n"
+    assert textile("\"text\":alias\n[alias]https://example.com")? == "<p><a href=\"https://example.com\">text</a></p>\n"
+}
+
+test "textile images and modifiers" {
+    assert textile("!img.png!")? == "<p><img src=\"img.png\" alt=\"\" /></p>\n"
+    assert textile("!img.png(alt)!")? == "<p><img src=\"img.png\" alt=\"alt\" title=\"alt\" /></p>\n"
+    assert textile("!img.png (alt)!")? == "<p><img src=\"img.png\" alt=\"alt\" title=\"alt\" /></p>\n"
+    assert textile("!img.png!:foo.md")? == "<p><a href=\"foo.html\"><img src=\"img.png\" alt=\"\" /></a></p>\n"
+    assert textile("!<img.png!")? == "<p><img src=\"img.png\" alt=\"\" style=\"float:left;\" /></p>\n"
+    assert textile("!img.png 10x20!")? == "<p><img src=\"img.png\" alt=\"\" width=\"10\" height=\"20\" /></p>\n"
+    assert textile("!img.png 20%!")? == "<p><img src=\"img.png\" alt=\"\" width=\"20%\" height=\"20%\" /></p>\n"
+}
+
+test "textile lists and blockquotes" {
+    assert textile("* one\n* two\n** nested\n# num")? == "<ul>\n<li>one</li>\n<li>two\n<ul>\n<li>nested</li>\n</ul>\n</li>\n</ul>\n<ol>\n<li>num</li>\n</ol>\n"
+    assert textile("bq. Quote")? == "<blockquote>\n<p>Quote</p>\n</blockquote>\n"
+    assert textile("bq.:https://example.com Cited")? == "<blockquote cite=\"https://example.com\">\n<p>Cited</p>\n</blockquote>\n"
+    assert textile("bq.. First\n\nSecond")? == "<blockquote>\n<p>First</p>\n<p>Second</p>\n</blockquote>\n"
+}
+
+test "textile blocks, tables, footnotes and attributes" {
+    assert textile("bc. code <x>\nline2")? == "<pre><code>code &lt;x&gt;\nline2\n</code></pre>\n"
+    assert textile("pre. pre <x>\nline2")? == "<pre>pre <x>\nline2\n</pre>\n"
+    assert textile("notextile. <b>raw</b>")? == "<b>raw</b>\n"
+    assert textile("==\n<b>raw</b>\n==")? == "<b>raw</b>\n"
+    assert textile("|_. a|_. b|\n|1|2|")? == "<table>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n<tr>\n<td>1</td>\n<td>2</td>\n</tr>\n</table>\n"
+    assert textile("dl. term:def\ncont")? == "<dl>\n<dt>term</dt>\n<dd>def<br />\ncont</dd>\n</dl>\n"
+    assert textile("fn1. note")? == "<p class=\"footnote\" id=\"fn1\"><sup>1</sup> note</p>\n"
+    assert textile("text[1]")? == "<p>text<sup class=\"footnote\"><a href=\"#fn1\">1</a></sup></p>\n"
+    assert textile("clear.\np. after")? == "<p style=\"clear:both;\">after</p>\n"
+    assert textile("p{color:red}. styled")? == "<p style=\"color:red;\">styled</p>\n"
+    assert textile("h2[fr]. Titre")? == "<h2 lang=\"fr\">Titre</h2>\n"
+    assert textile("ABC(def)")? == "<p><acronym title=\"def\">ABC</acronym></p>\n"
+}
+
+test "textile unsupported syntax stays literal in paragraphs" {
+    assert textile("The table syntax |_.below|_.does|_.not| survives.")? == "<p>The table syntax |<em>.below|</em>.does|_.not| survives.</p>\n"
+    assert textile("as does the bc. code block and the fn1. footnote.")? == "<p>as does the bc. code block and the fn1. footnote.</p>\n"
+}

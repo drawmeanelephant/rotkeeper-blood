@@ -409,7 +409,7 @@ def ownership_partial_fixture(root):
     assert (site / "bones/manifest.txt").read_text() == (
         "output/index.html\noutput/other.html\noutput/third.html\noutput/old.html\n")
     before = snapshot(site)
-    assert "expected an existing Markdown path" in invoke(
+    assert "expected an existing Markdown or Textile path" in invoke(
         site, "render", "--page", "missing.md", expected=1).stderr
     assert snapshot(site) == before
     (site / "home/content/bad.md").write_text("%%unclosed SECRET")
@@ -764,7 +764,8 @@ def bodies(root, sources):
     (site / "bones/config/rotkeeper.yaml").write_text(
         "default_template: body.html\nmarkdown_extensions: [comments, highlights, callouts]\n")
     reference = {}
-    for path in sorted(sources.rglob("*.md")):
+    sources_list = sorted(list(sources.rglob("*.md")) + list(sources.rglob("*.textile")))
+    for path in sources_list:
         name = path.relative_to(sources)
         raw = path.read_bytes()
         body = raw
@@ -774,9 +775,13 @@ def bodies(root, sources):
         target = content / "bodies" / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(body)
-        reference[name] = subprocess.check_output(
-            ["oliver", "render", "--from", "markdown", "--comments", "--highlights", "--callouts"],
-            input=body, cwd=site)
+        if path.suffix == ".textile":
+            reference[name] = subprocess.check_output(
+                ["oliver", "render", "--from", "textile"], input=body, cwd=site)
+        else:
+            reference[name] = subprocess.check_output(
+                ["oliver", "render", "--from", "markdown", "--comments", "--highlights", "--callouts"],
+                input=body, cwd=site)
     invoke(site, "render")
     different, links = [], []
     for name, expected in reference.items():
@@ -796,8 +801,6 @@ def differential(root):
     for site in (oracle, native, equiv):
         export(site)
     excluded = [
-        Path("home/content/docs/textile-guide.textile"),
-        Path("home/content/docs/textile-showcase.textile"),
         Path("home/content/recipes/necromancers-stew.cook"),
         Path("home/content/recipes/gravediggers-pie.cook"),
         Path("home/content/docs/xhtml-profile.md"),
@@ -810,13 +813,14 @@ def differential(root):
     sources = native / "home/content"
     bodies(root, sources)
     pages = sorted(p.relative_to(sources) for p in sources.rglob("*.md"))
-    assert len(pages) == 133
+    textile_pages = sorted(p.relative_to(sources) for p in sources.rglob("*.textile"))
+    assert len(pages) == 133 and len(textile_pages) == 2
     xhtml = Path("docs/xhtml-profile.md")
     before = snapshot(native)
     assert "xhtml" in invoke(native, "render", "--page", xhtml, expected=1).stderr
     invoke(native, "render", expected=1)
     assert before == snapshot(native)
-    selected = [p for p in pages if p != xhtml]
+    selected = [p for p in sorted(pages + textile_pages) if p != xhtml]
     invoke(native, "render", *[a for p in selected for a in ("--page", p)])
     targets = {Path("output") / p.with_suffix(".html") for p in selected}
     assert set((native / "bones/manifest.txt").read_text().splitlines()) == set(map(str, targets))
@@ -839,6 +843,8 @@ def differential(root):
 
     equivalent = {p for p in targets if (native / p).read_bytes() == (equiv / p).read_bytes()}
     assert equivalent == targets, sorted(str(p) for p in targets - equivalent)
+    for textile_page in [Path("output/docs/textile-guide.html"), Path("output/docs/textile-showcase.html")]:
+        assert textile_page in equivalent, textile_page
     print(f"{len(equivalent)}/{len(targets)} identical full pages on equivalent source inventory, {len(assets(native))} identical assets")
 
     identical = {p for p in targets if (native / p).read_bytes() == (oracle / p).read_bytes()}
@@ -847,7 +853,7 @@ def differential(root):
         assert Path(f"output/{name}.html") in identical, name
     assert all(p.parts[1] in ("docs", "help") for p in different)
     assert different == {p for p in targets if p.parts[1] == "docs"}
-    print(f"full-site coverage: {len(identical)}/{len(targets)} identical pages against the 137-page reference build; {len(different)} docs pages differ because the reference inventory includes 3 excluded docs pages")
+    print(f"full-site coverage: {len(identical)}/{len(targets)} identical pages against the 137-page reference build; {len(different)} docs pages differ because the reference inventory includes 1 excluded docs page (docs/xhtml-profile.md)")
     print("Full-site differing pages:", *sorted(str(p) for p in different), sep="\n")
 
 
@@ -1518,7 +1524,11 @@ def status_fixture(root):
     fmt = write_status_site(root / "status-format-textile", config=(
         "project: Probe\nlayout_style: crypt\ninput_format: textile\nrender_profile: html\n"
         "markdown_extensions: [comments]\ndefault_template: test.html\n"))
-    assert_snapshot("preflight/fail-format.txt", fmt, invoke(fmt, "preflight", expected=1).stdout)
+    assert_snapshot("preflight/pass-textile.txt", fmt, invoke(fmt, "preflight").stdout)
+    cook = write_status_site(root / "status-format-cooklang", config=(
+        "project: Probe\nlayout_style: crypt\ninput_format: cooklang\nrender_profile: html\n"
+        "markdown_extensions: [comments]\ndefault_template: test.html\n"))
+    assert_snapshot("preflight/fail-format.txt", cook, invoke(cook, "preflight", expected=1).stdout)
     prof = write_status_site(root / "status-profile-xhtml", config=(
         "project: Probe\nlayout_style: crypt\ninput_format: markdown\nrender_profile: xhtml\n"
         "markdown_extensions: [comments]\ndefault_template: test.html\n"))
@@ -1897,7 +1907,13 @@ def status_differential_fixture(root):
         "project: Probe\nlayout_style: crypt\ninput_format: markdown\nrender_profile: html\n"
         "markdown_extensions: [comments, 4, true]\ndefault_template: test.html\n"))
     compare_preflight("ext nonstring", oracle, native)
-    for label, extra in [("textile", "input_format: textile\n"), ("cooklang", "input_format: cooklang\n"),
+    oracle, native = pair("preflight-textile", lambda s: (s / "bones/config/rotkeeper.yaml").write_text(
+        "project: Probe\nlayout_style: crypt\ndefault_template: test.html\nmarkdown_extensions: [comments]\ninput_format: textile\n"))
+    ro = ref_run(oracle, "preflight")
+    rn = invoke(native, "preflight")
+    assert ro.returncode == 0 and "Oliver preflight: PASS" in ro.stdout
+    assert rn.returncode == 0 and "Native preflight: PASS (textile → html)." in rn.stdout
+    for label, extra in [("cooklang", "input_format: cooklang\n"),
                          ("xhtml", "render_profile: xhtml\n")]:
         oracle, native = pair(f"preflight-{label}", lambda s, e=extra: (s / "bones/config/rotkeeper.yaml").write_text(
             "project: Probe\nlayout_style: crypt\ndefault_template: test.html\nmarkdown_extensions: [comments]\n" + e))
@@ -3563,9 +3579,13 @@ def harness_fixture(root):
 
     textile = site / "home/content/extra.textile"
     textile.write_text("h1. Extra\n")
+    invoke(site, "test", "--site")
+    textile.unlink()
+    cook = site / "home/content/extra.cook"
+    cook.write_text(">> recipe: Test\n")
     unsupported = invoke(site, "test", "--site", expected=1)
     assert "[UNSUPPORTED] non-Markdown sources" in unsupported.stdout
-    textile.unlink()
+    cook.unlink()
 
     empty = root / "harness-empty"
     empty.mkdir()

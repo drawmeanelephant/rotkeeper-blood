@@ -1,0 +1,2026 @@
+namespace rk
+
+priv const TX_TEXT: u64 = 0
+priv const TX_CODE: u64 = 1
+priv const TX_PHRASE: u64 = 2
+priv const TX_LINK: u64 = 3
+priv const TX_IMAGE: u64 = 4
+priv const TX_FOOTNOTE: u64 = 5
+priv const TX_ACRONYM: u64 = 6
+priv const TX_ESCAPE: u64 = 7
+
+priv struct TxOp {
+    priv ch: u8 = 0,
+    priv run: u64 = 0,
+    priv tag: str = "",
+}
+
+priv struct TxItem {
+    priv kind: u64 = 0,
+    priv start: u64 = 0,
+    priv end: u64 = 0,
+    priv ch: u8 = 0,
+    priv run: u64 = 0,
+    priv tag: str = "",
+    priv is_open: bool = false,
+    priv is_close: bool = false,
+    priv pair: i64 = -1,
+    priv payload: str = "",
+    priv display_start: u64 = 0,
+    priv display_end: u64 = 0,
+    priv href: str = "",
+    priv title: str = "",
+    priv src: str = "",
+    priv alt: str = "",
+    priv img_title: str = "",
+    priv link_href: str = "",
+    priv width: str = "",
+    priv height: str = "",
+    priv style: str = "",
+    priv class: str = "",
+    priv id: str = "",
+    priv pad_left: u64 = 0,
+    priv pad_right: u64 = 0,
+    priv align: str = "",
+    priv number: u64 = 0,
+    priv acr_title: str = "",
+}
+
+priv struct TxListEntry {
+    priv depth: u64 = 0,
+    priv marker: u8 = 0,
+    priv list_tag: str = "",
+}
+
+priv struct TxBlockSig {
+    priv attrs: str = "",
+    priv content: str = "",
+    priv extended: bool = false,
+    priv cite: str = "",
+    priv footnote: u64 = 0,
+}
+
+priv struct TxState {
+    priv out: str = "",
+    priv aliases: Map<str, str> = Map.new(),
+    priv pending_clear: str = "",
+    priv block_kind: u64 = 0,
+    priv block_lines: Vec<str> = [],
+    priv block_attrs: str = "",
+    priv block_footnote: u64 = 0,
+    priv block_extended: bool = false,
+    priv block_quote_open: bool = false,
+    priv block_cite: str = "",
+    priv lists: Vec<TxListEntry> = [],
+    priv code_kind: u64 = 0,
+    priv code_extended: bool = false,
+    priv code_lines: Vec<str> = [],
+    priv code_attrs: str = "",
+    priv raw_kind: u64 = 0,
+    priv raw_extended: bool = false,
+    priv raw_lines: Vec<str> = [],
+    priv table_open: bool = false,
+    priv table_attrs: str = "",
+    priv table_rows: Vec<Vec<str>> = [],
+    priv table_headers: Vec<bool> = [],
+    priv table_cell_headers: Vec<Vec<bool>> = [],
+    priv deflist_open: bool = false,
+    priv deflist_attrs: str = "",
+    priv deflist_lines: Vec<str> = [],
+    priv deflist_term: str = "",
+}
+
+priv fn tx_is_ws_byte(b: u8) -> bool { b == ' ' || b == '\t' }
+
+priv fn tx_is_blank(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b != ' ' && b != '\t' { return false }
+    }
+    true
+}
+
+priv fn tx_is_ascii_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+priv fn tx_is_ascii_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+priv fn tx_is_ascii_alnum(b: u8) -> bool { tx_is_ascii_letter(b) || tx_is_ascii_digit(b) }
+
+priv fn tx_is_ws_cp(c: std.text.Char) -> bool {
+    if c == 9 || c == 10 || c == 12 || c == 13 || c == 32 { return true }
+    if c == 0x85 || c == 0xA0 || c == 0x1680 { return true }
+    if c >= 0x2000 && c <= 0x200A { return true }
+    if c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000 { return true }
+    false
+}
+
+priv fn tx_is_punct_cp(c: std.text.Char) -> bool {
+    if c < 128 {
+        if c == 32 || c == 9 || c == 10 || c == 13 || c == 12 { return false }
+        let alnum = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57)
+        return !alnum
+    }
+    if c == 0xA1 || c == 0xA7 || c == 0xAB || c == 0xB6 || c == 0xB7 || c == 0xBB || c == 0xBF { return true }
+    if c >= 0x2010 && c <= 0x2027 { return true }
+    if c >= 0x2030 && c <= 0x205E { return true }
+    if c >= 0x3001 && c <= 0x3003 { return true }
+    if c >= 0x3008 && c <= 0x3011 { return true }
+    if c >= 0xFF01 && c <= 0xFF0F { return true }
+    if c >= 0xFF1A && c <= 0xFF20 { return true }
+    if c >= 0xFF3B && c <= 0xFF40 { return true }
+    if c >= 0xFF5B && c <= 0xFF65 { return true }
+    false
+}
+
+priv fn tx_decode_at(s: str, i: u64) -> (std.text.Char, u64) {
+    let d = std.text.decode_char(s, i)
+    (d.c, d.len)
+}
+
+priv fn tx_decode_prev(s: str, i: u64) -> (std.text.Char, u64) {
+    let prev = py_prev_start(s, i, 0)
+    let d = std.text.decode_char(s, prev)
+    (d.c, prev)
+}
+
+priv fn tx_is_boundary_before(s: str, i: u64) -> bool {
+    if i == 0 { return true }
+    let (c, _) = tx_decode_prev(s, i)
+    tx_is_ws_cp(c) || tx_is_punct_cp(c)
+}
+
+priv fn tx_is_boundary_after(s: str, i: u64) -> bool {
+    if i >= s.len() { return true }
+    let (c, _) = tx_decode_at(s, i)
+    tx_is_ws_cp(c) || tx_is_punct_cp(c)
+}
+
+priv fn tx_html_escape(s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '&' { out.push("&amp;") }
+        else if b == '<' { out.push("&lt;") }
+        else if b == '>' { out.push("&gt;") }
+        else if b == '"' { out.push("&quot;") }
+        else if b < 0x20 && b != 9 && b != 10 && b != 13 {
+            std.text.push_char(mut out, std.text.Char(0xFFFD))
+        } else if b < 128 {
+            out.push_byte(b)
+        } else {
+            let clen = char_len(b)
+            out.push(s[i..i + clen])
+            i += clen - 1
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn tx_href_safe(b: u8) -> bool {
+    if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') { return true }
+    b == '-' || b == '_' || b == '.' || b == '~' || b == '!' || b == '*' || b == '\'' || b == '(' || b == ')' || b == ',' || b == ';' || b == ':' || b == '&' || b == '=' || b == '+' || b == '$' || b == '#' || b == '@' || b == '/' || b == '?' || b == '%'
+}
+
+priv fn tx_href_escape(url: str) -> str {
+    let out = ""
+    let hex = "0123456789ABCDEF"
+    let i: u64 = 0
+    while i < url.len() {
+        let b = url.byte(i)
+        if b == '&' {
+            out.push("&amp;")
+        } else if tx_href_safe(b) {
+            std.text.push_char(mut out, std.text.Char(b.to_u32()))
+        } else {
+            out.push("%")
+            std.text.push_char(mut out, std.text.Char(hex.byte((b >> 4).to_u64()).to_u32()))
+            std.text.push_char(mut out, std.text.Char(hex.byte((b & 15).to_u64()).to_u32()))
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn tx_is_external(url: str) -> bool {
+    if url.len() == 0 || !tx_is_ascii_letter(url.byte(0)) { return false }
+    let i: u64 = 1
+    while i < url.len() {
+        let c = url.byte(i)
+        if c == ':' { return true }
+        if !(tx_is_ascii_alnum(c) || c == '+' || c == '-' || c == '.') { return false }
+        i += 1
+    }
+    false
+}
+
+priv fn tx_strip_wrappers(url: str) -> str {
+    let prefix_len: u64 = 0
+    let mut_has_prefix = false
+    if url.starts_with("%3C") || url.starts_with("%3c") { prefix_len = 3; mut_has_prefix = true }
+    else if url.starts_with("&lt;") { prefix_len = 4; mut_has_prefix = true }
+    else if url.starts_with("<") { prefix_len = 1; mut_has_prefix = true }
+    let suffix_len: u64 = 0
+    let mut_has_suffix = false
+    if url.ends_with("%3E") || url.ends_with("%3e") { suffix_len = 3; mut_has_suffix = true }
+    else if url.ends_with("&gt;") { suffix_len = 4; mut_has_suffix = true }
+    else if url.ends_with(">") { suffix_len = 1; mut_has_suffix = true }
+    if mut_has_prefix && mut_has_suffix && prefix_len + suffix_len <= url.len() {
+        return url[prefix_len..url.len() - suffix_len].clone()
+    }
+    url.clone()
+}
+
+priv fn tx_rewrite_url(url: str) -> str {
+    let stripped = tx_strip_wrappers(url)
+    if tx_is_external(stripped) { return stripped }
+    let q = stripped.find("?") ?? stripped.len()
+    let h = stripped.find("#") ?? stripped.len()
+    let path_end = std.num.min(q, h)
+    let path = stripped[0..path_end]
+    let tail = stripped[path_end..stripped.len()]
+    for suffix in [".md", ".textile", ".cook"] {
+        if path.ends_with(suffix) {
+            return "${path[0..path.len() - suffix.len()]}.html${tail}"
+        }
+    }
+    stripped
+}
+
+priv fn tx_matches_ci(s: str, i: u64, end: u64, pat: str) -> bool {
+    if i + pat.len() > end { return false }
+    for k in 0..pat.len() {
+        let a = s.byte(i + k)
+        let b = pat.byte(k)
+        let al = if a >= 'A' && a <= 'Z' { a + 32 } else { a }
+        if al != b { return false }
+    }
+    true
+}
+
+priv fn tx_typography(line: str, start: u64, end: u64) -> str {
+    let out = ""
+    let i = start
+    while i < end {
+        let b = line.byte(i)
+        if b == '"' {
+            let open = if i == 0 { true } else {
+                let before = line.byte(i - 1)
+                before == ' ' || before == '\t' || before == '\n' || before == '\r' || before == '(' || before == '[' || before == '{'
+            }
+            if open { out.push("“") } else { out.push("”") }
+            i += 1
+        } else if b == '\'' {
+            let before_letter = i > 0 && tx_is_ascii_letter(line.byte(i - 1))
+            let after_letter = i + 1 < line.len() && tx_is_ascii_letter(line.byte(i + 1))
+            if before_letter && after_letter {
+                out.push("’")
+            } else if (i == 0 || tx_is_ws_byte(line.byte(i - 1))) && after_letter {
+                out.push("‘")
+            } else {
+                out.push("’")
+            }
+            i += 1
+        } else if b == '-' {
+            if i + 1 < end && line.byte(i + 1) == '-' {
+                out.push("—")
+                i += 2
+            } else {
+                let left_ws = i > 0 && tx_is_ws_byte(line.byte(i - 1))
+                let right_ws = i + 1 < line.len() && tx_is_ws_byte(line.byte(i + 1))
+                if left_ws && right_ws { out.push("–") } else { out.push("-") }
+                i += 1
+            }
+        } else if b == '.' {
+            if i + 2 < end && line.byte(i + 1) == '.' && line.byte(i + 2) == '.' {
+                out.push("…")
+                i += 3
+            } else {
+                out.push(".")
+                i += 1
+            }
+        } else if b == 'x' {
+            let left = if i >= 2 && line.byte(i - 1) == ' ' { line.byte(i - 2) } else if i >= 1 { line.byte(i - 1) } else { 0 }
+            let right = if i + 2 < end && line.byte(i + 1) == ' ' { line.byte(i + 2) } else if i + 1 < end { line.byte(i + 1) } else if i + 1 < line.len() { line.byte(i + 1) } else { 0 }
+            if tx_is_ascii_digit(left) && tx_is_ascii_digit(right) {
+                out.push("×")
+            } else {
+                out.push("x")
+            }
+            i += 1
+        } else if b == '(' {
+            if tx_matches_ci(line, i, end, "(c)") { out.push("©"); i += 3 }
+            else if tx_matches_ci(line, i, end, "(r)") { out.push("®"); i += 3 }
+            else if tx_matches_ci(line, i, end, "(tm)") { out.push("™"); i += 4 }
+            else if tx_matches_ci(line, i, end, "(1/4)") { out.push("¼"); i += 5 }
+            else if tx_matches_ci(line, i, end, "(1/2)") { out.push("½"); i += 5 }
+            else if tx_matches_ci(line, i, end, "(3/4)") { out.push("¾"); i += 5 }
+            else if i + 2 < end && line.byte(i + 1) == 'o' && line.byte(i + 2) == ')' { out.push("°"); i += 3 }
+            else if i + 4 < end && line.byte(i + 1) == '+' && line.byte(i + 2) == '/' && line.byte(i + 3) == '-' && line.byte(i + 4) == ')' { out.push("±"); i += 5 }
+            else { out.push("("); i += 1 }
+        } else if b == '{' {
+            if i + 4 <= end && (line[i..i + 4] == "{c|}" || line[i..i + 4] == "{|c}") { out.push("¢"); i += 4 }
+            else if i + 4 <= end && (line[i..i + 4] == "{L-}" || line[i..i + 4] == "{-L}") { out.push("£"); i += 4 }
+            else if i + 4 <= end && (line[i..i + 4] == "{Y=}" || line[i..i + 4] == "{=Y}") { out.push("¥"); i += 4 }
+            else if i + 4 <= end && (line[i..i + 4] == "{A'}" || line[i..i + 4] == "{'A}") { out.push("Á"); i += 4 }
+            else if i + 4 <= end && (line[i..i + 4] == "{a\"}" || line[i..i + 4] == "{\"a}") { out.push("ä"); i += 4 }
+            else if i + 5 <= end && line[i..i + 5] == "{1/4}" { out.push("¼"); i += 5 }
+            else if i + 3 <= end && line[i..i + 3] == "{*}" { out.push("•"); i += 3 }
+            else if i + 4 <= end && line[i..i + 4] == "{:)}" { out.push("☺"); i += 4 }
+            else if i + 4 <= end && line[i..i + 4] == "{:(}" { out.push("☹"); i += 4 }
+            else { out.push("{"); i += 1 }
+        } else if b == '<' {
+            if i + 1 < end && (tx_is_ascii_letter(line.byte(i + 1)) || line.byte(i + 1) == '/') {
+                let j = i + 1
+                while j < end && line.byte(j) != '>' { j += 1 }
+                if j < end {
+                    out.push(line[i..j + 1])
+                    i = j + 1
+                } else {
+                    out.push("<")
+                    i += 1
+                }
+            } else {
+                out.push("<")
+                i += 1
+            }
+        } else if b < 128 {
+            out.push_byte(b)
+            i += 1
+        } else {
+            let clen = char_len(b)
+            out.push(line[i..i + clen])
+            i += clen
+        }
+    }
+    out
+}
+
+priv fn tx_escape_text(line: str, start: u64, end: u64) -> str {
+    tx_html_escape(tx_typography(line, start, end))
+}
+
+priv fn tx_find_byte(s: str, from: u64, b: u8) -> Option<u64> {
+    let i = from
+    while i < s.len() {
+        if s.byte(i) == b { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn tx_last_byte(s: str, start: u64, end: u64, b: u8) -> Option<u64> {
+    if end <= start { return .None }
+    let i = end - 1
+    while i >= start {
+        if s.byte(i) == b { return .Some(i) }
+        if i == start { break }
+        i -= 1
+    }
+    .None
+}
+
+priv fn tx_is_url_stop(b: u8) -> bool {
+    tx_is_ws_byte(b) || b == ')' || b == ']' || b == '}'
+}
+
+priv fn tx_is_link_trailing_punct(b: u8) -> bool {
+    b == '.' || b == ',' || b == ';' || b == ':' || b == '!' || b == '?' || b == ')' || b == ']' || b == '}' || b == '\'' || b == '"'
+}
+
+priv fn tx_phrase_op(line: str, i: u64) -> Option<TxOp> {
+    let c = line.byte(i)
+    if c != '*' && c != '_' && c != '-' && c != '+' && c != '^' && c != '~' && c != '%' && c != '?' { return .None }
+    let j = i + 1
+    while j < line.len() && line.byte(j) == c { j += 1 }
+    let run = j - i
+    if c == '*' {
+        if run == 1 { return .Some(TxOp { ch: '*', run: 1, tag: "strong" }) }
+        if run == 2 { return .Some(TxOp { ch: '*', run: 2, tag: "b" }) }
+        return .None
+    }
+    if c == '_' {
+        if run == 1 { return .Some(TxOp { ch: '_', run: 1, tag: "em" }) }
+        if run == 2 { return .Some(TxOp { ch: '_', run: 2, tag: "i" }) }
+        return .None
+    }
+    if c == '-' {
+        if run == 1 { return .Some(TxOp { ch: '-', run: 1, tag: "del" }) }
+        if run == 2 { return .Some(TxOp { ch: '-', run: 2, tag: "small" }) }
+        return .None
+    }
+    if c == '+' {
+        if run == 1 { return .Some(TxOp { ch: '+', run: 1, tag: "ins" }) }
+        if run == 2 { return .Some(TxOp { ch: '+', run: 2, tag: "big" }) }
+        return .None
+    }
+    if c == '^' && run == 1 { return .Some(TxOp { ch: '^', run: 1, tag: "sup" }) }
+    if c == '~' && run == 1 { return .Some(TxOp { ch: '~', run: 1, tag: "sub" }) }
+    if c == '%' && run == 1 { return .Some(TxOp { ch: '%', run: 1, tag: "span" }) }
+    if c == '?' && run == 2 { return .Some(TxOp { ch: '?', run: 2, tag: "cite" }) }
+    .None
+}
+
+priv fn tx_can_open_phrase(line: str, i: u64, run: u64) -> bool {
+    if !tx_is_boundary_before(line, i) { return false }
+    if i + run >= line.len() { return false }
+    let (c, _) = tx_decode_at(line, i + run)
+    !tx_is_ws_cp(c)
+}
+
+priv fn tx_can_close_phrase(line: str, i: u64, run: u64) -> bool {
+    if i == 0 { return false }
+    let (c, _) = tx_decode_prev(line, i)
+    if tx_is_ws_cp(c) { return false }
+    tx_is_boundary_after(line, i + run)
+}
+
+priv fn tx_can_open_code(line: str, i: u64) -> bool {
+    if i > 0 && line.byte(i - 1) == '@' { return false }
+    if !tx_is_boundary_before(line, i) { return false }
+    if i + 1 >= line.len() || line.byte(i + 1) == '@' { return false }
+    let (c, _) = tx_decode_at(line, i + 1)
+    !tx_is_ws_cp(c)
+}
+
+priv fn tx_can_close_code(line: str, opener: u64, i: u64) -> bool {
+    if i == opener + 1 || line.byte(i - 1) == '@' { return false }
+    if i + 1 < line.len() && line.byte(i + 1) == '@' { return false }
+    let (c, _) = tx_decode_prev(line, i)
+    if tx_is_ws_cp(c) { return false }
+    tx_is_boundary_after(line, i + 1)
+}
+
+priv fn tx_push_text(mut items: Vec<TxItem>, start: u64, end: u64) {
+    if start >= end { return }
+    items.push(TxItem { kind: TX_TEXT, start: start, end: end })
+}
+
+priv fn tx_scan_link(line: str, i: u64, aliases: Map<str, str>) -> Option<TxItem> {
+    if !tx_is_boundary_before(line, i) { return .None }
+    let close = tx_find_byte(line, i + 1, '"') ?? return .None
+    if close == i + 1 { return .None }
+    if tx_is_ws_byte(line.byte(i + 1)) || tx_is_ws_byte(line.byte(close - 1)) { return .None }
+    if close + 1 >= line.len() || line.byte(close + 1) != ':' { return .None }
+    let url_start = close + 2
+    if url_start >= line.len() { return .None }
+    let url_end = url_start
+    while url_end < line.len() && !tx_is_url_stop(line.byte(url_end)) { url_end += 1 }
+    while url_end > url_start && tx_is_link_trailing_punct(line.byte(url_end - 1)) { url_end -= 1 }
+    if url_end == url_start { return .None }
+    let display_end = close
+    let title = ""
+    if line.byte(close - 1) == ')' {
+        if tx_last_byte(line, i + 1, close, '(') is .Some(open) {
+            if open > i + 1 && open + 1 < close - 1 && line.byte(open - 1) == ' ' {
+                title = line[open + 1..close - 1].clone()
+                display_end = open - 1
+            }
+        }
+    }
+    let raw_href = line[url_start..url_end].clone()
+    let href = if aliases.lookup(raw_href) is .Some(v) { v.clone() } else { raw_href }
+    .Some(TxItem {
+        kind: TX_LINK,
+        start: i,
+        end: url_end,
+        display_start: i + 1,
+        display_end: display_end,
+        href: href,
+        title: title,
+    })
+}
+
+priv struct TxImageMods {
+    priv style: str = "",
+    priv class: str = "",
+    priv id: str = "",
+    priv pad_left: u64 = 0,
+    priv pad_right: u64 = 0,
+    priv align: str = "",
+    priv end: u64 = 0,
+}
+
+priv fn tx_is_image_modifier_start(b: u8) -> bool {
+    b == '<' || b == '>' || b == '=' || b == '-' || b == '^' || b == '~' || b == '{' || b == '(' || b == ')'
+}
+
+priv fn tx_scan_image_mods(line: str, start: u64, close: u64) -> Option<TxImageMods> {
+    let m = TxImageMods { end: start }
+    let j = start
+    while j < close {
+        let b = line.byte(j)
+        if b == '<' { m.align = "float:left"; j += 1 }
+        else if b == '>' { m.align = "float:right"; j += 1 }
+        else if b == '=' { m.align = "display:block;margin-left:auto;margin-right:auto"; j += 1 }
+        else if b == '-' { m.align = "vertical-align:middle"; j += 1 }
+        else if b == '^' { m.align = "vertical-align:top"; j += 1 }
+        else if b == '~' { m.align = "vertical-align:bottom"; j += 1 }
+        else if b == '{' {
+            let sclose = tx_find_byte(line, j + 1, '}') ?? return .None
+            if sclose >= close || sclose == j + 1 { return .None }
+            m.style = line[j + 1..sclose].clone()
+            j = sclose + 1
+        } else if b == '(' {
+            if j + 1 >= close || line.byte(j + 1) == '(' || line.byte(j + 1) == ')' {
+                m.pad_left += 1
+                j += 1
+            } else {
+                let cclose = tx_find_byte(line, j + 1, ')') ?? return .None
+                if cclose >= close || cclose == j + 1 { return .None }
+                let inner = line[j + 1..cclose]
+                let hash = inner.find("#") ?? inner.len()
+                if hash < inner.len() {
+                    m.class = inner[0..hash].clone()
+                    m.id = inner[hash + 1..inner.len()].clone()
+                } else {
+                    m.class = inner.clone()
+                }
+                j = cclose + 1
+            }
+        } else if b == ')' {
+            m.pad_right += 1
+            j += 1
+        } else {
+            m.end = j
+            return .Some(m)
+        }
+    }
+    .None
+}
+
+priv fn tx_scan_image_size(line: str, start: u64, end: u64) -> Option<(str, str)> {
+    let i = start
+    while i < end && tx_is_ws_byte(line.byte(i)) { i += 1 }
+    let j = end
+    while j > i && tx_is_ws_byte(line.byte(j - 1)) { j -= 1 }
+    if i >= j { return .None }
+    let k = i
+    while k < j && tx_is_ascii_digit(line.byte(k)) { k += 1 }
+    if k == i { return .None }
+    let w_pct = k < j && line.byte(k) == '%'
+    let w_end = if w_pct { k + 1 } else { k }
+    if w_end == j {
+        if !w_pct { return .None }
+        let w = line[i..w_end].clone()
+        return .Some((w.clone(), w))
+    }
+    if line.byte(w_end) == 'x' || line.byte(w_end) == 'X' {
+        let m = w_end + 1
+        while m < j && tx_is_ascii_digit(line.byte(m)) { m += 1 }
+        if m == w_end + 1 { return .None }
+        let m2 = if m < j && line.byte(m) == '%' { m + 1 } else { m }
+        if m2 != j { return .None }
+        return .Some((line[i..w_end].clone(), line[w_end + 1..m2].clone()))
+    }
+    if line.byte(w_end) == 'w' && !w_pct {
+        let m = w_end + 1
+        let mut_saw_ws = false
+        let mut_m = m
+        while mut_m < j && tx_is_ws_byte(line.byte(mut_m)) { mut_saw_ws = true; mut_m += 1 }
+        if !mut_saw_ws { return .None }
+        let h_start = mut_m
+        while mut_m < j && tx_is_ascii_digit(line.byte(mut_m)) { mut_m += 1 }
+        if mut_m == h_start || mut_m >= j || line.byte(mut_m) != 'h' { return .None }
+        if mut_m + 1 != j { return .None }
+        return .Some((line[i..w_end].clone(), line[h_start..mut_m].clone()))
+    }
+    .None
+}
+
+priv fn tx_scan_image(line: str, i: u64) -> Option<TxItem> {
+    if !tx_is_boundary_before(line, i) { return .None }
+    let close = tx_find_byte(line, i + 1, '!') ?? return .None
+    if close == i + 1 { return .None }
+    let body_start = i + 1
+    let body_end = close
+    let mods = TxImageMods { end: body_start }
+    if tx_is_image_modifier_start(line.byte(body_start)) {
+        mods = tx_scan_image_mods(line, body_start, close) ?? return .None
+    }
+    let body_begin = mods.end
+    if body_begin >= body_end { return .None }
+    let s = body_begin
+    while s < body_end && tx_is_ws_byte(line.byte(s)) { s += 1 }
+    if s >= body_end { return .None }
+    let src_end = s
+    while src_end < body_end && !tx_is_ws_byte(line.byte(src_end)) { src_end += 1 }
+    let alt = ""
+    if line.byte(body_end - 1) == ')' {
+        if tx_last_byte(line, s, body_end, '(') is .Some(open) {
+            if open + 1 < body_end - 1 {
+                alt = line[open + 1..body_end - 1].clone()
+                src_end = open
+                while src_end > s && tx_is_ws_byte(line.byte(src_end - 1)) { src_end -= 1 }
+            }
+        }
+    }
+    if src_end == s { return .None }
+    for k in s..src_end {
+        if tx_is_ws_byte(line.byte(k)) { return .None }
+    }
+    let width = ""
+    let height = ""
+    if alt == "" {
+        let t = src_end
+        while t < body_end && tx_is_ws_byte(line.byte(t)) { t += 1 }
+        if t < body_end {
+            let size = tx_scan_image_size(line, t, body_end) ?? return .None
+            width = size.0
+            height = size.1
+        }
+    }
+    let link_href = ""
+    let span_end = close + 1
+    if close + 1 < line.len() && line.byte(close + 1) == ':' {
+        let url_start = close + 2
+        if url_start < line.len() {
+            let url_end = url_start
+            while url_end < line.len() && !tx_is_url_stop(line.byte(url_end)) { url_end += 1 }
+            while url_end > url_start && tx_is_link_trailing_punct(line.byte(url_end - 1)) { url_end -= 1 }
+            if url_end > url_start {
+                link_href = line[url_start..url_end].clone()
+                span_end = url_end
+            }
+        }
+    }
+    if !tx_is_boundary_after(line, span_end) { return .None }
+    let src = line[s..src_end].clone()
+    let img_title = if alt != "" { alt.clone() } else { "" }
+    let style = tx_compose_style(mods.style, mods.pad_left, mods.pad_right, mods.align, "")
+    .Some(TxItem {
+        kind: TX_IMAGE,
+        start: i,
+        end: span_end,
+        src: src,
+        alt: alt,
+        img_title: img_title,
+        link_href: link_href,
+        width: width,
+        height: height,
+        style: style,
+        class: mods.class,
+        id: mods.id,
+    })
+}
+
+priv fn tx_scan_footnote(line: str, i: u64) -> Option<TxItem> {
+    let j = i + 1
+    let number: u64 = 0
+    while j < line.len() && tx_is_ascii_digit(line.byte(j)) {
+        number = number * 10 + (line.byte(j) - '0').to_u64()
+        j += 1
+    }
+    if j == i + 1 { return .None }
+    if j >= line.len() || line.byte(j) != ']' { return .None }
+    .Some(TxItem { kind: TX_FOOTNOTE, start: i, end: j + 1, number: number })
+}
+
+priv fn tx_scan_escape(line: str, i: u64) -> Option<TxItem> {
+    if i + 1 >= line.len() || line.byte(i + 1) != '=' { return .None }
+    if i > 0 && line.byte(i - 1) == '=' { return .None }
+    if i + 2 < line.len() && line.byte(i + 2) == '=' { return .None }
+    if i > 0 && !tx_is_boundary_before(line, i) { return .None }
+    let j = i + 2
+    while j + 1 < line.len() {
+        if line.byte(j) == '=' && line.byte(j + 1) == '=' {
+            if j == i + 2 { return .None }
+            if !tx_is_boundary_after(line, j + 2) { return .None }
+            return .Some(TxItem { kind: TX_ESCAPE, start: i + 2, end: j })
+        }
+        j += 1
+    }
+    .None
+}
+
+priv fn tx_scan_acronym(line: str, i: u64) -> Option<TxItem> {
+    if !tx_is_boundary_before(line, i) { return .None }
+    let j = i
+    while j < line.len() && line.byte(j) >= 'A' && line.byte(j) <= 'Z' { j += 1 }
+    if j - i < 2 { return .None }
+    if j >= line.len() || line.byte(j) != '(' { return .None }
+    let close = tx_find_byte(line, j + 1, ')') ?? return .None
+    if close == j + 1 { return .None }
+    .Some(TxItem {
+        kind: TX_ACRONYM,
+        start: i,
+        end: close + 1,
+        display_start: i,
+        display_end: j,
+        acr_title: line[j + 1..close].clone(),
+    })
+}
+
+priv fn tx_scan_items(line: str, aliases: Map<str, str>) -> Vec<TxItem> {
+    let items: Vec<TxItem> = []
+    let n = line.len()
+    let run_start: u64 = 0
+    let code_opener: i64 = -1
+    let i: u64 = 0
+    while i < n {
+        let b = line.byte(i)
+        if b == '@' {
+            if code_opener >= 0 {
+                let open = code_opener.to_u64()
+                if tx_can_close_code(line, open, i) {
+                    tx_push_text(mut items, run_start, open)
+                    items.push(TxItem { kind: TX_CODE, start: open, end: i + 1, payload: line[open + 1..i].clone() })
+                    run_start = i + 1
+                    code_opener = -1
+                } else {
+                    code_opener = if tx_can_open_code(line, i) { i.to_i64() } else { -1 }
+                }
+            } else if tx_can_open_code(line, i) {
+                code_opener = i.to_i64()
+            }
+            i += 1
+            continue
+        }
+        if code_opener < 0 {
+            if b == '"' {
+                if tx_scan_link(line, i, aliases) is .Some(link) {
+                    tx_push_text(mut items, run_start, i)
+                    let end = link.end
+                    items.push(link)
+                    run_start = end
+                    i = run_start
+                    continue
+                }
+                i += 1
+                continue
+            }
+            if b == '!' {
+                if tx_scan_image(line, i) is .Some(img) {
+                    tx_push_text(mut items, run_start, i)
+                    let end = img.end
+                    items.push(img)
+                    run_start = end
+                    i = run_start
+                    continue
+                }
+                i += 1
+                continue
+            }
+            if b == '[' {
+                if tx_scan_footnote(line, i) is .Some(fn_item) {
+                    tx_push_text(mut items, run_start, i)
+                    let end = fn_item.end
+                    items.push(fn_item)
+                    run_start = end
+                    i = run_start
+                    continue
+                }
+                i += 1
+                continue
+            }
+            if b == '=' {
+                if tx_scan_escape(line, i) is .Some(esc) {
+                    tx_push_text(mut items, run_start, i)
+                    let end = esc.end + 2
+                    items.push(esc)
+                    run_start = end
+                    i = run_start
+                    continue
+                }
+                i += 1
+                continue
+            }
+            if b >= 'A' && b <= 'Z' {
+                if tx_scan_acronym(line, i) is .Some(acr) {
+                    tx_push_text(mut items, run_start, i)
+                    let end = acr.end
+                    items.push(acr)
+                    run_start = end
+                    i = run_start
+                    continue
+                }
+                let j = i + 1
+                while j < n && line.byte(j) >= 'A' && line.byte(j) <= 'Z' { j += 1 }
+                i = j
+                continue
+            }
+            if tx_phrase_op(line, i) is .Some(op) {
+                let at_brace_edge = (i > 0 && line.byte(i - 1) == '{') || (i + op.run < n && line.byte(i + op.run) == '}')
+                if at_brace_edge {
+                    i += op.run
+                    continue
+                }
+                let open_ok = tx_can_open_phrase(line, i, op.run)
+                let close_ok = tx_can_close_phrase(line, i, op.run)
+                if open_ok || close_ok {
+                    tx_push_text(mut items, run_start, i)
+                    items.push(TxItem {
+                        kind: TX_PHRASE,
+                        start: i,
+                        end: i + op.run,
+                        ch: op.ch,
+                        run: op.run,
+                        tag: op.tag.clone(),
+                        is_open: open_ok,
+                        is_close: close_ok,
+                        pair: -1,
+                    })
+                    i += op.run
+                    run_start = i
+                    continue
+                }
+                i += op.run
+                continue
+            } else if b == '*' || b == '_' || b == '-' || b == '+' || b == '^' || b == '~' || b == '%' || b == '?' {
+                let j = i + 1
+                while j < n && line.byte(j) == b { j += 1 }
+                i = j
+                continue
+            }
+        }
+        i += 1
+    }
+    tx_push_text(mut items, run_start, n)
+    items
+}
+
+priv fn tx_match_phrases(mut items: Vec<TxItem>) {
+    let stack: Vec<u64> = []
+    let idx: u64 = 0
+    while idx < items.len() {
+        if items[idx].kind == TX_PHRASE {
+            let matched = false
+            if items[idx].is_close && !stack.is_empty() {
+                let top = stack[stack.len() - 1]
+                if items[top].ch == items[idx].ch && items[top].run == items[idx].run {
+                    items[top].pair = idx.to_i64()
+                    items[idx].pair = top.to_i64()
+                    let _ = stack.pop() ?? 0
+                    matched = true
+                }
+            }
+            if !matched && items[idx].is_open {
+                stack.push(idx)
+            }
+        }
+        idx += 1
+    }
+}
+
+priv fn tx_image_html(src: str, alt: str, title: str, width: str, height: str, style: str, class: str, id: str) -> str {
+    let out = "<img src=\""
+    out.push(tx_href_escape(tx_rewrite_url(src)))
+    out.push("\" alt=\"")
+    out.push(tx_html_escape(alt))
+    out.push("\"")
+    if title != "" {
+        out.push(" title=\"")
+        out.push(tx_html_escape(title))
+        out.push("\"")
+    }
+    if width != "" {
+        out.push(" width=\"")
+        out.push(tx_html_escape(width))
+        out.push("\"")
+    }
+    if height != "" {
+        out.push(" height=\"")
+        out.push(tx_html_escape(height))
+        out.push("\"")
+    }
+    if style != "" {
+        out.push(" style=\"")
+        out.push(tx_html_escape(style))
+        out.push("\"")
+    }
+    if class != "" {
+        out.push(" class=\"")
+        out.push(tx_html_escape(class))
+        out.push("\"")
+    }
+    if id != "" {
+        out.push(" id=\"")
+        out.push(tx_html_escape(id))
+        out.push("\"")
+    }
+    out.push(" />")
+    out
+}
+
+priv fn tx_emit_items(line: str, items: Vec<TxItem>, from: u64, to: u64, depth: u64) -> str fails { Problem } {
+    if depth > 128 { fail error("textile inline nesting too deep") }
+    let out = ""
+    let i = from
+    while i < to {
+        let kind = items[i].kind
+        if kind == TX_TEXT {
+            out.push(tx_escape_text(line, items[i].start, items[i].end))
+            i += 1
+        } else if kind == TX_CODE {
+            out.push("<code>")
+            out.push(tx_html_escape(items[i].payload))
+            out.push("</code>")
+            i += 1
+        } else if kind == TX_PHRASE {
+            if items[i].pair >= 0 && items[i].pair.to_u64() < to {
+                let j = items[i].pair.to_u64()
+                let tag = items[i].tag.clone()
+                out.push("<${tag}>")
+                out.push(tx_emit_items(line, items, i + 1, j, depth + 1)?)
+                out.push("</${tag}>")
+                i = j + 1
+            } else {
+                out.push(tx_escape_text(line, items[i].start, items[i].end))
+                i += 1
+            }
+        } else if kind == TX_LINK {
+            out.push("<a href=\"")
+            out.push(tx_href_escape(tx_rewrite_url(items[i].href)))
+            out.push("\"")
+            if items[i].title != "" {
+                out.push(" title=\"")
+                out.push(tx_html_escape(items[i].title))
+                out.push("\"")
+            }
+            out.push(">")
+            out.push(tx_escape_text(line, items[i].display_start, items[i].display_end))
+            out.push("</a>")
+            i += 1
+        } else if kind == TX_IMAGE {
+            let img = tx_image_html(items[i].src, items[i].alt, items[i].img_title, items[i].width, items[i].height, items[i].style, items[i].class, items[i].id)
+            if items[i].link_href != "" {
+                out.push("<a href=\"")
+                out.push(tx_href_escape(tx_rewrite_url(items[i].link_href)))
+                out.push("\">")
+                out.push(img)
+                out.push("</a>")
+            } else {
+                out.push(img)
+            }
+            i += 1
+        } else if kind == TX_FOOTNOTE {
+            out.push("<sup class=\"footnote\"><a href=\"#fn${items[i].number}\">${items[i].number}</a></sup>")
+            i += 1
+        } else if kind == TX_ACRONYM {
+            out.push("<acronym title=\"")
+            out.push(tx_html_escape(items[i].acr_title))
+            out.push("\">")
+            out.push(tx_html_escape(line[items[i].display_start..items[i].display_end]))
+            out.push("</acronym>")
+            i += 1
+        } else if kind == TX_ESCAPE {
+            out.push(tx_html_escape(line[items[i].start..items[i].end]))
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn tx_inline(line: str, aliases: Map<str, str>) -> str fails { Problem } {
+    if line.is_empty() { return "" }
+    let items = tx_scan_items(line, aliases)
+    tx_match_phrases(mut items)
+    tx_emit_items(line, items, 0, items.len(), 0)?
+}
+
+priv fn tx_lines(source: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    let pos: u64 = 0
+    while pos < source.len() {
+        let start = pos
+        let i = pos
+        while i < source.len() {
+            let b = source.byte(i)
+            if b == '\n' || b == '\r' { break }
+            i += 1
+        }
+        let content_end = i
+        if i < source.len() {
+            if source.byte(i) == '\r' && i + 1 < source.len() && source.byte(i + 1) == '\n' { i += 1 }
+            i += 1
+        }
+        lines.push(source[start..content_end].clone())
+        pos = i
+    }
+    lines
+}
+
+priv fn tx_attrs_append(mut out: str, name: str, value: str) {
+    if value == "" { return }
+    out.push(" $name=\"")
+    out.push(tx_html_escape(value))
+    out.push("\"")
+}
+
+priv fn tx_compose_style(user_style: str, pad_left: u64, pad_right: u64, halign: str, valign: str) -> str {
+    let out = ""
+    if user_style != "" {
+        if !user_style.contains(";") {
+            out.push(user_style)
+        } else {
+            let start: u64 = 0
+            while start < user_style.len() {
+                let semi = user_style.find_from(";", start) ?? user_style.len()
+                if semi > start {
+                    if out != "" { out.push("; ") }
+                    out.push(user_style[start..semi])
+                }
+                if semi >= user_style.len() { break }
+                start = semi + 1
+            }
+            if start < user_style.len() {
+                if out != "" { out.push("; ") }
+                out.push(user_style[start..user_style.len()])
+            }
+        }
+    }
+    if pad_left > 0 {
+        if out != "" { out.push("; ") }
+        out.push("padding-left:${pad_left}em")
+    }
+    if pad_right > 0 {
+        if out != "" { out.push("; ") }
+        out.push("padding-right:${pad_right}em")
+    }
+    if halign != "" {
+        if out != "" { out.push("; ") }
+        out.push(halign)
+    }
+    if valign != "" {
+        if out != "" { out.push("; ") }
+        out.push(valign)
+    }
+    if out != "" { out.push(";") }
+    out
+}
+
+priv fn tx_compose_attrs(style: str, class: str, id: str, lang: str) -> str {
+    let out = ""
+    tx_attrs_append(mut out, "style", style)
+    tx_attrs_append(mut out, "class", class)
+    tx_attrs_append(mut out, "id", id)
+    tx_attrs_append(mut out, "lang", lang)
+    out
+}
+
+priv fn tx_merge_clear(attrs: str, clear: str) -> str {
+    if clear == "" { return attrs.clone() }
+    if attrs.contains(" style=\"") {
+        let idx = attrs.find(" style=\"") ?? attrs.len()
+        let start = idx + 8
+        let end = attrs.find_from("\"", start) ?? attrs.len()
+        let before = attrs[0..start]
+        let mid = attrs[start..end]
+        let after = attrs[end..attrs.len()]
+        return "${before}${clear}; ${mid}${after}"
+    }
+    return " style=\"${clear};\"${attrs}"
+}
+
+priv fn tx_parse_mods(line: str, start: u64, limit: u64, kind: u64) -> Option<(str, u64, bool)> {
+    let user_style = ""
+    let class = ""
+    let id = ""
+    let lang = ""
+    let pad_left: u64 = 0
+    let pad_right: u64 = 0
+    let halign = ""
+    let valign = ""
+    let j = start
+    while j < limit {
+        let b = line.byte(j)
+        if b == '{' {
+            let close = tx_find_byte(line, j + 1, '}') ?? return .None
+            if close >= limit || close == j + 1 { return .None }
+            user_style = line[j + 1..close].clone()
+            j = close + 1
+        } else if b == '[' {
+            let close = tx_find_byte(line, j + 1, ']') ?? return .None
+            if close >= limit || close == j + 1 { return .None }
+            lang = line[j + 1..close].clone()
+            j = close + 1
+        } else if b == '(' {
+            if j + 1 >= limit || line.byte(j + 1) == '(' || line.byte(j + 1) == ')' || line.byte(j + 1) == '.' || ((kind == 2 || kind == 4) && line.byte(j + 1) == '|') {
+                pad_left += 1
+                j += 1
+            } else {
+                let close = tx_find_byte(line, j + 1, ')') ?? return .None
+                if close >= limit || close == j + 1 { return .None }
+                let inner = line[j + 1..close]
+                let hash = inner.find("#") ?? inner.len()
+                if hash < inner.len() {
+                    class = inner[0..hash].clone()
+                    id = inner[hash + 1..inner.len()].clone()
+                } else {
+                    class = inner.clone()
+                }
+                j = close + 1
+            }
+        } else if b == ')' {
+            pad_right += 1
+            j += 1
+        } else if b == '<' {
+            if j + 1 < limit && line.byte(j + 1) == '>' {
+                if kind != 3 && kind != 4 && kind != 1 { return .None }
+                halign = "text-align:justify"
+                j += 2
+            } else {
+                halign = if kind == 5 { "float:left" } else { "text-align:left" }
+                j += 1
+            }
+        } else if b == '>' {
+            halign = if kind == 5 { "float:right" } else { "text-align:right" }
+            j += 1
+        } else if b == '=' {
+            halign = if kind == 5 { "margin-left:auto;margin-right:auto" } else { "text-align:center" }
+            j += 1
+        } else if b == '^' {
+            if kind != 3 && kind != 2 { return .None }
+            valign = "vertical-align:top"
+            j += 1
+        } else if b == '~' {
+            if kind != 3 && kind != 2 { return .None }
+            valign = "vertical-align:bottom"
+            j += 1
+        } else if b == '_' {
+            if kind != 3 && kind != 2 { return .None }
+            j += 1
+        } else {
+            return .None
+        }
+        if j >= limit { return .None }
+        if line.byte(j) == '.' {
+            let style = tx_compose_style(user_style, pad_left, pad_right, halign, valign)
+            let attrs = tx_compose_attrs(style, class, id, lang)
+            return .Some((attrs, j, true))
+        }
+        if (kind == 2 || kind == 4) && line.byte(j) == '|' {
+            let style = tx_compose_style(user_style, pad_left, pad_right, halign, valign)
+            let attrs = tx_compose_attrs(style, class, id, lang)
+            return .Some((attrs, j, false))
+        }
+    }
+    .None
+}
+
+priv fn tx_parse_block_sig(line: str, mod_start: u64, extended: bool) -> Option<TxBlockSig> {
+    let attrs = ""
+    let dot: u64 = 0
+    if mod_start < line.len() && line.byte(mod_start) == '.' {
+        dot = mod_start
+    } else {
+        let scan = tx_parse_mods(line, mod_start, line.len(), 1) ?? return .None
+        attrs = scan.0
+        dot = scan.1
+    }
+    let i = dot + 1
+    if extended {
+        if i >= line.len() || line.byte(i) != '.' { return .None }
+        i += 1
+    }
+    if i >= line.len() || !tx_is_ws_byte(line.byte(i)) { return .None }
+    while i < line.len() && tx_is_ws_byte(line.byte(i)) { i += 1 }
+    if i >= line.len() { return .None }
+    .Some(TxBlockSig { attrs: attrs, content: line[i..line.len()].clone(), extended: extended })
+}
+
+priv fn tx_try_heading(line: str) -> Option<TxBlockSig> {
+    if line.len() < 3 || line.byte(0) != 'h' { return .None }
+    let d = line.byte(1)
+    if d < '1' || d > '6' { return .None }
+    if line.byte(2) == '.' {
+        if line.len() == 3 || !tx_is_ws_byte(line.byte(3)) { return .None }
+        let i: u64 = 3
+        while i < line.len() && tx_is_ws_byte(line.byte(i)) { i += 1 }
+        return .Some(TxBlockSig { attrs: "", content: line[i..line.len()].clone() })
+    }
+    tx_parse_block_sig(line, 2, false)
+}
+
+priv fn tx_try_paragraph(line: str) -> Option<TxBlockSig> {
+    if line.len() < 3 || line.byte(0) != 'p' { return .None }
+    if line.byte(1) == '.' {
+        if !tx_is_ws_byte(line.byte(2)) { return .None }
+        let i: u64 = 2
+        while i < line.len() && tx_is_ws_byte(line.byte(i)) { i += 1 }
+        return .Some(TxBlockSig { attrs: "", content: line[i..line.len()].clone() })
+    }
+    tx_parse_block_sig(line, 1, false)
+}
+
+priv fn tx_try_blockquote(line: str) -> Option<TxBlockSig> {
+    if line.len() < 4 || !line.starts_with("bq") { return .None }
+    if line.byte(2) == '.' {
+        if line.byte(3) == ':' {
+            let url_start: u64 = 4
+            if url_start >= line.len() || tx_is_ws_byte(line.byte(url_start)) { return .None }
+            let run_end = url_start
+            while run_end < line.len() && !tx_is_url_stop(line.byte(run_end)) { run_end += 1 }
+            if run_end >= line.len() || !tx_is_ws_byte(line.byte(run_end)) { return .None }
+            let url_end = run_end
+            while url_end > url_start && tx_is_link_trailing_punct(line.byte(url_end - 1)) { url_end -= 1 }
+            if url_end == url_start { return .None }
+            let i = run_end + 1
+            while i < line.len() && tx_is_ws_byte(line.byte(i)) { i += 1 }
+            if i >= line.len() { return .None }
+            return .Some(TxBlockSig { attrs: "", content: line[i..line.len()].clone(), cite: line[url_start..url_end].clone() })
+        }
+        if !tx_is_ws_byte(line.byte(3)) { return .None }
+        let i: u64 = 3
+        while i < line.len() && tx_is_ws_byte(line.byte(i)) { i += 1 }
+        if i >= line.len() { return .None }
+        return .Some(TxBlockSig { attrs: "", content: line[i..line.len()].clone() })
+    }
+    let scan = tx_parse_mods(line, 2, line.len(), 1) ?? return .None
+    let dot = scan.1
+    if dot + 1 >= line.len() { return .None }
+    if line.byte(dot + 1) == ':' {
+        let url_start = dot + 2
+        if url_start >= line.len() || tx_is_ws_byte(line.byte(url_start)) { return .None }
+        let run_end = url_start
+        while run_end < line.len() && !tx_is_url_stop(line.byte(run_end)) { run_end += 1 }
+        if run_end >= line.len() || !tx_is_ws_byte(line.byte(run_end)) { return .None }
+        let url_end = run_end
+        while url_end > url_start && tx_is_link_trailing_punct(line.byte(url_end - 1)) { url_end -= 1 }
+        if url_end == url_start { return .None }
+        let i = run_end + 1
+        while i < line.len() && tx_is_ws_byte(line.byte(i)) { i += 1 }
+        if i >= line.len() { return .None }
+        return .Some(TxBlockSig { attrs: scan.0, content: line[i..line.len()].clone(), cite: line[url_start..url_end].clone() })
+    }
+    if !tx_is_ws_byte(line.byte(dot + 1)) { return .None }
+    let i = dot + 2
+    while i < line.len() && tx_is_ws_byte(line.byte(i)) { i += 1 }
+    if i >= line.len() { return .None }
+    .Some(TxBlockSig { attrs: scan.0, content: line[i..line.len()].clone() })
+}
+
+priv fn tx_try_code(line: str) -> Option<TxBlockSig> {
+    let pre = false
+    let mod_start: u64 = 0
+    if line.len() >= 3 && line.starts_with("pre") { pre = true; mod_start = 3 }
+    else if line.len() >= 2 && line.starts_with("bc") { mod_start = 2 }
+    else { return .None }
+    if line.len() <= mod_start { return .None }
+    let sig = if line.byte(mod_start) == '.' {
+        if line.len() == mod_start + 1 || !tx_is_ws_byte(line.byte(mod_start + 1)) { return .None }
+        let i = mod_start + 2
+        while i < line.len() && tx_is_ws_byte(line.byte(i)) { i += 1 }
+        if i >= line.len() { return .None }
+        TxBlockSig { attrs: "", content: line[i..line.len()].clone() }
+    } else {
+        let s = tx_parse_block_sig(line, mod_start, false) ?? return .None
+        if s.content == "" { return .None }
+        s
+    }
+    if pre { sig.attrs = " data-pre=\"1\"${sig.attrs}" }
+    .Some(sig)
+}
+
+priv fn tx_try_extended(line: str) -> Option<TxBlockSig> {
+    let kind: u64 = 0
+    let mod_start: u64 = 0
+    if line.len() >= 3 && line.starts_with("bq") { kind = 1; mod_start = 2 }
+    else if line.len() >= 3 && line.starts_with("bc") { kind = 2; mod_start = 2 }
+    else if line.len() >= 4 && line.starts_with("pre") { kind = 3; mod_start = 3 }
+    else { return .None }
+    let attrs = ""
+    let dot: u64 = 0
+    if line.byte(mod_start) == '.' {
+        dot = mod_start
+    } else {
+        let scan = tx_parse_mods(line, mod_start, line.len(), 1) ?? return .None
+        attrs = scan.0
+        dot = scan.1
+    }
+    if dot + 2 >= line.len() || line.byte(dot + 1) != '.' { return .None }
+    if !tx_is_ws_byte(line.byte(dot + 2)) { return .None }
+    let i = dot + 3
+    while i < line.len() && tx_is_ws_byte(line.byte(i)) { i += 1 }
+    if i >= line.len() { return .None }
+    let sig = TxBlockSig { attrs: attrs, content: line[i..line.len()].clone(), extended: true }
+    if kind == 3 { sig.attrs = " data-pre=\"1\"${sig.attrs}" }
+    .Some(sig)
+}
+
+priv fn tx_try_notextile(line: str) -> Option<TxBlockSig> {
+    if line.len() < 10 || !line.starts_with("notextile") { return .None }
+    if line.byte(9) != '.' { return .None }
+    let extended = false
+    let i: u64 = 10
+    if i < line.len() && line.byte(i) == '.' { extended = true; i += 1 }
+    if i < line.len() && !tx_is_ws_byte(line.byte(i)) { return .None }
+    while i < line.len() && tx_is_ws_byte(line.byte(i)) { i += 1 }
+    .Some(TxBlockSig { attrs: "", content: line[i..line.len()].clone(), extended: extended })
+}
+
+priv fn tx_try_footnote(line: str) -> Option<TxBlockSig> {
+    if line.len() < 5 || !line.starts_with("fn") { return .None }
+    let k: u64 = 2
+    let number: u64 = 0
+    while k < line.len() && tx_is_ascii_digit(line.byte(k)) {
+        number = number * 10 + (line.byte(k) - '0').to_u64()
+        k += 1
+    }
+    if k == 2 { return .None }
+    if line.byte(k) == '.' {
+        if k + 1 >= line.len() || !tx_is_ws_byte(line.byte(k + 1)) { return .None }
+        let i = k + 2
+        while i < line.len() && tx_is_ws_byte(line.byte(i)) { i += 1 }
+        if i >= line.len() { return .None }
+        return .Some(TxBlockSig { attrs: " class=\"footnote\" id=\"fn${number}\"", content: line[i..line.len()].clone(), footnote: number })
+    }
+    let sig = tx_parse_block_sig(line, k, false) ?? return .None
+    if sig.content == "" { return .None }
+    .Some(TxBlockSig { attrs: " class=\"footnote\" id=\"fn${number}\"${sig.attrs}", content: sig.content, footnote: number })
+}
+
+priv fn tx_try_clear(line: str) -> Option<str> {
+    if line.len() < 6 || !line.starts_with("clear") { return .None }
+    let dir = "clear:both"
+    let i: u64 = 5
+    if i < line.len() && line.byte(i) == '<' { dir = "clear:left"; i += 1 }
+    else if i < line.len() && line.byte(i) == '>' { dir = "clear:right"; i += 1 }
+    if i >= line.len() || line.byte(i) != '.' { return .None }
+    let j = i + 1
+    while j < line.len() && tx_is_ws_byte(line.byte(j)) { j += 1 }
+    if j != line.len() { return .None }
+    .Some(dir)
+}
+
+priv fn tx_try_list(line: str) -> Option<(u64, u8, str)> {
+    if line.len() < 2 { return .None }
+    let marker = line.byte(0)
+    if marker != '*' && marker != '#' { return .None }
+    let i: u64 = 0
+    while i < line.len() && line.byte(i) == marker { i += 1 }
+    if i >= line.len() || !tx_is_ws_byte(line.byte(i)) { return .None }
+    let j = i
+    while j < line.len() && tx_is_ws_byte(line.byte(j)) { j += 1 }
+    .Some((i, marker, line[j..line.len()].clone()))
+}
+
+priv fn tx_try_def(line: str) -> Option<(str, str)> {
+    if line.len() < 4 || line.byte(0) != '[' { return .None }
+    let close = tx_find_byte(line, 1, ']') ?? return .None
+    if close == 1 { return .None }
+    let alias = line[1..close]
+    if alias.contains("[") { return .None }
+    if close + 1 >= line.len() || tx_is_ws_byte(line.byte(close + 1)) { return .None }
+    let url = line[close + 1..line.len()]
+    for i in 0..url.len() {
+        if tx_is_ws_byte(url.byte(i)) { return .None }
+    }
+    .Some((alias.clone(), url.clone()))
+}
+
+priv fn tx_is_escape_delimiter(line: str) -> bool {
+    if line.len() < 2 || line.byte(0) != '=' || line.byte(1) != '=' { return false }
+    let i: u64 = 2
+    while i < line.len() && tx_is_ws_byte(line.byte(i)) { i += 1 }
+    i == line.len()
+}
+
+priv fn tx_has_signature_prefix(line: str) -> bool {
+    let i: u64 = 0
+    while i < line.len() && line.byte(i) >= 'a' && line.byte(i) <= 'z' { i += 1 }
+    if i == 0 { return false }
+    while i < line.len() && tx_is_ascii_digit(line.byte(i)) { i += 1 }
+    if i >= line.len() { return false }
+    if line.byte(i) != '.' {
+        let scan = tx_parse_mods(line, i, line.len(), 1) ?? return false
+        i = scan.1
+    }
+    i += 1
+    if i < line.len() && line.byte(i) == '.' { i += 1 }
+    i == line.len() || tx_is_ws_byte(line.byte(i))
+}
+
+priv fn tx_is_signature(line: str) -> bool {
+    if tx_try_heading(line) is .Some(_) { return true }
+    if tx_try_paragraph(line) is .Some(_) { return true }
+    if tx_try_blockquote(line) is .Some(_) { return true }
+    if tx_try_code(line) is .Some(_) { return true }
+    if tx_try_extended(line) is .Some(_) { return true }
+    if tx_try_footnote(line) is .Some(_) { return true }
+    if tx_try_notextile(line) is .Some(_) { return true }
+    if tx_try_clear(line) is .Some(_) { return true }
+    if tx_try_def(line) is .Some(_) { return true }
+    if tx_try_table_sig(line) is .Some(_) { return true }
+    if tx_try_deflist_sig(line) is .Some(_) { return true }
+    false
+}
+
+priv fn tx_close_lists(mut st: TxState) {
+    while !st.lists.is_empty() {
+        let top = st.lists[st.lists.len() - 1]
+        st.out.push("</li>\n</${top.list_tag}>\n")
+        let _ = st.lists.pop() ?? TxListEntry {}
+    }
+}
+
+priv fn tx_close_block(mut st: TxState) fails { Problem } {
+    if st.block_kind == 0 { return }
+    if st.block_kind == 1 {
+        let attrs = tx_merge_clear(st.block_attrs, st.pending_clear)
+        st.pending_clear = ""
+        st.out.push("<p")
+        st.out.push(attrs)
+        st.out.push(">")
+        if st.block_footnote > 0 {
+            st.out.push("<sup>${st.block_footnote}</sup> ")
+        }
+        let first = true
+        for line in st.block_lines {
+            if !first { st.out.push("<br />\n") }
+            first = false
+            st.out.push(tx_inline(line, st.aliases)?)
+        }
+        st.out.push("</p>\n")
+    } else if st.block_kind == 2 {
+        if st.block_extended {
+            if !st.block_lines.is_empty() {
+                st.out.push("<p>")
+                let first = true
+                for line in st.block_lines {
+                    if !first { st.out.push("<br />\n") }
+                    first = false
+                    st.out.push(tx_inline(line, st.aliases)?)
+                }
+                st.out.push("</p>\n")
+            }
+            st.out.push("</blockquote>\n")
+        } else {
+            let attrs = tx_merge_clear(st.block_attrs, st.pending_clear)
+            st.pending_clear = ""
+            st.out.push("<blockquote")
+            if st.block_cite != "" {
+                st.out.push(" cite=\"")
+                st.out.push(tx_href_escape(tx_rewrite_url(st.block_cite)))
+                st.out.push("\"")
+            }
+            st.out.push(attrs)
+            st.out.push(">\n<p>")
+            let first = true
+            for line in st.block_lines {
+                if !first { st.out.push("<br />\n") }
+                first = false
+                st.out.push(tx_inline(line, st.aliases)?)
+            }
+            st.out.push("</p>\n</blockquote>\n")
+        }
+    }
+    st.block_kind = 0
+    st.block_lines.clear()
+    st.block_attrs = ""
+    st.block_footnote = 0
+    st.block_extended = false
+    st.block_quote_open = false
+    st.block_cite = ""
+}
+
+priv fn tx_close_code(mut st: TxState) {
+    if st.code_kind == 0 { return }
+    let pre = st.code_kind == 2
+    let attrs = tx_merge_clear(st.code_attrs, st.pending_clear)
+    st.pending_clear = ""
+    if pre {
+        st.out.push("<pre")
+        st.out.push(attrs)
+        st.out.push(">")
+        for line in st.code_lines {
+            st.out.push(line)
+            st.out.push("\n")
+        }
+        st.out.push("</pre>\n")
+    } else {
+        st.out.push("<pre")
+        st.out.push(attrs)
+        st.out.push("><code>")
+        for line in st.code_lines {
+            st.out.push(tx_html_escape(line))
+            st.out.push("\n")
+        }
+        st.out.push("</code></pre>\n")
+    }
+    st.code_kind = 0
+    st.code_extended = false
+    st.code_lines.clear()
+    st.code_attrs = ""
+}
+
+priv fn tx_close_raw(mut st: TxState) {
+    if st.raw_kind == 0 { return }
+    for line in st.raw_lines {
+        st.out.push(line)
+        st.out.push("\n")
+    }
+    st.raw_kind = 0
+    st.raw_extended = false
+    st.raw_lines.clear()
+}
+
+priv fn tx_seal_deflist(mut st: TxState) fails { Problem } {
+    if st.deflist_term != "" {
+        st.out.push("<dt>")
+        st.out.push(tx_inline(st.deflist_term, st.aliases)?)
+        st.out.push("</dt>\n")
+        st.deflist_term = ""
+    }
+    if !st.deflist_lines.is_empty() {
+        st.out.push("<dd>")
+        let first = true
+        for line in st.deflist_lines {
+            if !first { st.out.push("<br />\n") }
+            first = false
+            st.out.push(tx_inline(line, st.aliases)?)
+        }
+        st.out.push("</dd>\n")
+        st.deflist_lines.clear()
+    }
+}
+
+priv fn tx_close_deflist(mut st: TxState) fails { Problem } {
+    if !st.deflist_open { return }
+    tx_seal_deflist(mut st)?
+    st.out.push("</dl>\n")
+    st.deflist_open = false
+    st.deflist_attrs = ""
+}
+
+priv fn tx_try_def_item(line: str) -> Option<(str, str)> {
+    let i: u64 = 0
+    while i < line.len() && line.byte(i) != ':' && !tx_is_ws_byte(line.byte(i)) { i += 1 }
+    if i == 0 || i >= line.len() || line.byte(i) != ':' { return .None }
+    let j = i + 1
+    while j < line.len() && tx_is_ws_byte(line.byte(j)) { j += 1 }
+    if j >= line.len() { return .None }
+    .Some((line[0..i].clone(), line[j..line.len()].clone()))
+}
+
+priv fn tx_try_deflist_sig(line: str) -> Option<(str, str, str)> {
+    if line.len() < 4 || !line.starts_with("dl") { return .None }
+    let attrs = ""
+    let content = ""
+    if line.byte(2) == '.' {
+        if !tx_is_ws_byte(line.byte(3)) { return .None }
+        let i: u64 = 3
+        while i < line.len() && tx_is_ws_byte(line.byte(i)) { i += 1 }
+        content = line[i..line.len()].clone()
+    } else {
+        let sig = tx_parse_block_sig(line, 2, false) ?? return .None
+        attrs = sig.attrs
+        content = sig.content
+    }
+    let item = tx_try_def_item(content) ?? return .None
+    .Some((attrs, item.0, item.1))
+}
+
+priv fn tx_close_table(mut st: TxState) fails { Problem } {
+    if !st.table_open { return }
+    if st.table_rows.is_empty() {
+        st.table_open = false
+        st.table_rows.clear()
+        st.table_headers.clear()
+        st.table_cell_headers.clear()
+        return
+    }
+    let attrs = tx_merge_clear(st.table_attrs, st.pending_clear)
+    st.pending_clear = ""
+    st.out.push("<table")
+    st.out.push(attrs)
+    st.out.push(">\n")
+    for r in 0..st.table_rows.len() {
+        let row = st.table_rows[r]
+        let cell_headers = st.table_cell_headers[r]
+        st.out.push("<tr>\n")
+        for c in 0..row.len() {
+            let tag = if cell_headers[c] { "th" } else { "td" }
+            st.out.push("<$tag>")
+            st.out.push(tx_inline(row[c], st.aliases)?)
+            st.out.push("</$tag>\n")
+        }
+        st.out.push("</tr>\n")
+    }
+    st.out.push("</table>\n")
+    st.table_open = false
+    st.table_attrs = ""
+    st.table_rows.clear()
+    st.table_headers.clear()
+    st.table_cell_headers.clear()
+}
+
+priv fn tx_parse_table_row(line: str) -> Option<(bool, Vec<str>, Vec<bool>)> {
+    let i: u64 = 0
+    let header = false
+    if line.len() == 0 || line.byte(0) != '|' {
+        if line.len() > 0 && line.byte(0) == '_' {
+            header = true
+            i = 1
+        } else {
+            return .None
+        }
+    }
+    if i >= line.len() || line.byte(i) != '|' { return .None }
+    if line.len() <= i + 1 || line.byte(line.len() - 1) != '|' { return .None }
+    let cells: Vec<str> = []
+    let cell_headers: Vec<bool> = []
+    let seg_start = i + 1
+    let seg = seg_start
+    while seg < line.len() {
+        if line.byte(seg) == '|' {
+            let cell = line[seg_start..seg].clone()
+            let cell_header = header
+            if cell.starts_with("_.") && cell.len() > 2 && tx_is_ws_byte(cell.byte(2)) {
+                cell_header = true
+                cell = cell[3..cell.len()].clone()
+            }
+            cells.push(cell)
+            cell_headers.push(cell_header)
+            seg_start = seg + 1
+        }
+        seg += 1
+    }
+    .Some((header, cells, cell_headers))
+}
+
+priv fn tx_try_table_sig(line: str) -> Option<(str, Option<(bool, Vec<str>, Vec<bool>)>)> {
+    if line.len() < 6 || !line.starts_with("table") { return .None }
+    let i: u64 = 5
+    let attrs = ""
+    if line.byte(i) != '.' {
+        let scan = tx_parse_mods(line, i, line.len(), 5) ?? return .None
+        attrs = scan.0
+        i = scan.1
+    }
+    if i >= line.len() || line.byte(i) != '.' { return .None }
+    i += 1
+    while i < line.len() && tx_is_ws_byte(line.byte(i)) { i += 1 }
+    if i == line.len() { return .Some((attrs, .None)) }
+    let row = tx_parse_table_row(line[i..line.len()]) ?? return .None
+    .Some((attrs, .Some(row)))
+}
+
+priv fn tx_open_list_level(mut st: TxState, depth: u64, marker: u8, nested: bool) {
+    let tag = if marker == '#' { "ol" } else { "ul" }
+    if nested { st.out.push("\n") }
+    st.out.push("<$tag>\n<li>")
+    st.lists.push(TxListEntry { depth: depth, marker: marker, list_tag: tag })
+}
+
+priv fn tx_append_list_item(mut st: TxState, depth: u64, marker: u8, content: str) fails { Problem } {
+    while !st.lists.is_empty() && st.lists[st.lists.len() - 1].depth > depth {
+        let top = st.lists[st.lists.len() - 1]
+        st.out.push("</li>\n</${top.list_tag}>\n")
+        let _ = st.lists.pop() ?? TxListEntry {}
+    }
+    if !st.lists.is_empty() && st.lists[st.lists.len() - 1].depth == depth {
+        let top = st.lists[st.lists.len() - 1]
+        if top.marker == marker {
+            st.out.push("</li>\n<li>")
+            st.out.push(tx_inline(content, st.aliases)?)
+            return
+        }
+        st.out.push("</li>\n</${top.list_tag}>\n")
+        let _ = st.lists.pop() ?? TxListEntry {}
+    }
+    let current_depth = if st.lists.is_empty() { 0 } else { st.lists[st.lists.len() - 1].depth }
+    while current_depth < depth {
+        current_depth += 1
+        let nested = current_depth > 1
+        tx_open_list_level(mut st, current_depth, marker, nested)
+        if current_depth == depth {
+            st.out.push(tx_inline(content, st.aliases)?)
+        }
+    }
+}
+
+priv fn tx_append_paragraph_line(mut st: TxState, line: str) {
+    st.block_lines.push(line.clone())
+}
+
+priv fn tx_start_paragraph(mut st: TxState, attrs: str, content: str, footnote: u64) {
+    st.block_kind = 1
+    st.block_attrs = attrs.clone()
+    st.block_footnote = footnote
+    st.block_lines.clear()
+    st.block_lines.push(content.clone())
+}
+
+priv fn tx_start_quote(mut st: TxState, attrs: str, content: str, cite: str, extended: bool) {
+    st.block_kind = 2
+    st.block_attrs = attrs.clone()
+    st.block_extended = extended
+    st.block_cite = cite.clone()
+    st.block_lines.clear()
+    st.block_lines.push(content.clone())
+    if extended {
+        let merged = tx_merge_clear(attrs, st.pending_clear)
+        st.pending_clear = ""
+        st.out.push("<blockquote")
+        if cite != "" {
+            st.out.push(" cite=\"")
+            st.out.push(tx_href_escape(tx_rewrite_url(cite)))
+            st.out.push("\"")
+        }
+        st.out.push(merged)
+        st.out.push(">\n")
+    }
+}
+
+priv fn tx_collect_aliases(lines: Vec<str>) -> Map<str, str> {
+    let aliases: Map<str, str> = Map.new()
+    let escape = false
+    let verbatim: u64 = 0
+    for line in lines {
+        if escape {
+            if tx_is_escape_delimiter(line) { escape = false }
+            continue
+        }
+        if tx_is_escape_delimiter(line) {
+            verbatim = 0
+            escape = true
+            continue
+        }
+        if tx_is_blank(line) {
+            if verbatim == 1 { verbatim = 0 }
+            continue
+        }
+        if verbatim != 0 {
+            if verbatim == 2 && (tx_has_signature_prefix(line) || tx_is_signature(line)) {
+                verbatim = 0
+            } else {
+                continue
+            }
+        }
+        if tx_try_def(line) is .Some(def) {
+            if !aliases.contains(def.0) { aliases.insert(def.0, def.1) }
+            continue
+        }
+        if tx_try_extended(line) is .Some(sig) {
+            if sig.attrs.contains("data-pre=\"1\"") || line.starts_with("bc") { verbatim = 2 }
+            continue
+        }
+        if tx_try_code(line) is .Some(sig) {
+            verbatim = if sig.extended { 2 } else { 1 }
+            continue
+        }
+        if tx_try_notextile(line) is .Some(sig) {
+            verbatim = if sig.extended { 2 } else { 1 }
+            continue
+        }
+    }
+    aliases
+}
+
+priv fn tx_parse(source: str) -> str fails { Problem } {
+    let lines = tx_lines(source)
+    let aliases = tx_collect_aliases(lines)
+    let st = TxState { aliases: aliases }
+    for line in lines {
+        if tx_is_escape_delimiter(line) {
+            if st.raw_kind == 2 {
+                tx_close_raw(mut st)
+            } else {
+                tx_close_block(mut st)?
+                tx_close_lists(mut st)
+                tx_close_table(mut st)?
+                tx_close_code(mut st)
+                tx_close_deflist(mut st)?
+                tx_close_raw(mut st)
+                st.raw_kind = 2
+                st.raw_extended = true
+                st.raw_lines.clear()
+            }
+            continue
+        }
+        if st.raw_kind == 2 { st.raw_lines.push(line.clone()); continue }
+        if tx_is_blank(line) {
+            if st.block_kind == 2 && st.block_extended {
+                if !st.block_lines.is_empty() {
+                    st.out.push("<p>")
+                    let first = true
+                    for l in st.block_lines {
+                        if !first { st.out.push("<br />\n") }
+                        first = false
+                        st.out.push(tx_inline(l, st.aliases)?)
+                    }
+                    st.out.push("</p>\n")
+                    st.block_lines.clear()
+                }
+                continue
+            }
+            tx_close_block(mut st)?
+            tx_close_lists(mut st)
+            tx_close_table(mut st)?
+            tx_close_deflist(mut st)?
+            if st.code_kind != 0 && !st.code_extended { tx_close_code(mut st) }
+            if st.code_kind != 0 && st.code_extended { st.code_lines.push(""); continue }
+            if st.raw_kind != 0 && !st.raw_extended { tx_close_raw(mut st) }
+            if st.raw_kind != 0 && st.raw_extended { st.raw_lines.push(""); continue }
+            continue
+        }
+        if st.code_kind != 0 {
+            if st.code_extended && (tx_has_signature_prefix(line) || tx_is_signature(line)) {
+                tx_close_code(mut st)
+            } else {
+                st.code_lines.push(line.clone())
+                continue
+            }
+        }
+        if st.raw_kind != 0 {
+            if st.raw_extended && (tx_has_signature_prefix(line) || tx_is_signature(line)) {
+                tx_close_raw(mut st)
+            } else {
+                st.raw_lines.push(line.clone())
+                continue
+            }
+        }
+        if st.table_open {
+            if tx_parse_table_row(line) is .Some(row) {
+                st.table_rows.push(row.1)
+                st.table_headers.push(row.0)
+                st.table_cell_headers.push(row.2)
+                continue
+            }
+            tx_close_table(mut st)?
+        }
+        if tx_try_def(line) is .Some(def) {
+            tx_close_deflist(mut st)?
+            if !st.aliases.contains(def.0) { st.aliases.insert(def.0, def.1) }
+            continue
+        }
+        if st.deflist_open {
+            if tx_is_signature(line) {
+                tx_close_deflist(mut st)?
+            } else {
+                if tx_try_def_item(line) is .Some(item) {
+                    tx_seal_deflist(mut st)?
+                    st.deflist_term = item.0
+                    st.deflist_lines.clear()
+                    st.deflist_lines.push(item.1)
+                } else {
+                    st.deflist_lines.push(line.clone())
+                }
+                continue
+            }
+        }
+        if tx_try_clear(line) is .Some(dir) {
+            tx_close_block(mut st)?
+            tx_close_lists(mut st)
+            tx_close_table(mut st)?
+            tx_close_code(mut st)
+            tx_close_raw(mut st)
+            st.pending_clear = dir
+            continue
+        }
+        if st.block_kind == 2 && st.block_extended {
+            if tx_has_signature_prefix(line) || tx_is_signature(line) {
+                tx_close_block(mut st)?
+            } else {
+                tx_append_paragraph_line(mut st, line)
+                continue
+            }
+        }
+        if tx_try_extended(line) is .Some(sig) {
+            tx_close_block(mut st)?
+            tx_close_lists(mut st)
+            tx_close_table(mut st)?
+            tx_close_code(mut st)
+            if sig.attrs.contains("data-pre=\"1\"") {
+                st.code_kind = 2
+                st.code_extended = true
+                st.code_attrs = sig.attrs.replace(" data-pre=\"1\"", "")
+                st.code_lines.clear()
+                st.code_lines.push(sig.content)
+            } else if line.starts_with("bq") {
+                tx_start_quote(mut st, sig.attrs, sig.content, "", true)
+            } else {
+                st.code_kind = 1
+                st.code_extended = true
+                st.code_attrs = sig.attrs
+                st.code_lines.clear()
+                st.code_lines.push(sig.content)
+            }
+            continue
+        }
+        if tx_try_code(line) is .Some(sig) {
+            tx_close_block(mut st)?
+            tx_close_lists(mut st)
+            tx_close_table(mut st)?
+            let pre = sig.attrs.contains("data-pre=\"1\"")
+            st.code_kind = if pre { 2 } else { 1 }
+            st.code_extended = false
+            st.code_attrs = sig.attrs.replace(" data-pre=\"1\"", "")
+            st.code_lines.clear()
+            st.code_lines.push(sig.content)
+            continue
+        }
+        if tx_try_notextile(line) is .Some(sig) {
+            tx_close_block(mut st)?
+            tx_close_lists(mut st)
+            tx_close_table(mut st)?
+            tx_close_deflist(mut st)?
+            st.raw_kind = 1
+            st.raw_extended = sig.extended
+            st.raw_lines.clear()
+            if sig.content != "" { st.raw_lines.push(sig.content) }
+            continue
+        }
+        if tx_try_table_sig(line) is .Some(sig) {
+            tx_close_block(mut st)?
+            tx_close_lists(mut st)
+            st.table_open = true
+            st.table_attrs = sig.0
+            st.table_rows.clear()
+            st.table_headers.clear()
+            st.table_cell_headers.clear()
+            if sig.1 is .Some(row) {
+                st.table_rows.push(row.1)
+                st.table_headers.push(row.0)
+                st.table_cell_headers.push(row.2)
+            }
+            continue
+        }
+        if tx_try_deflist_sig(line) is .Some(sig) {
+            tx_close_block(mut st)?
+            tx_close_lists(mut st)
+            tx_close_table(mut st)?
+            tx_close_code(mut st)
+            tx_close_raw(mut st)
+            let attrs = tx_merge_clear(sig.0, st.pending_clear)
+            st.pending_clear = ""
+            st.out.push("<dl")
+            st.out.push(attrs)
+            st.out.push(">\n")
+            st.deflist_open = true
+            st.deflist_attrs = sig.0
+            st.deflist_term = sig.1
+            st.deflist_lines.clear()
+            st.deflist_lines.push(sig.2)
+            continue
+        }
+        if tx_parse_table_row(line) is .Some(row) {
+            tx_close_block(mut st)?
+            tx_close_lists(mut st)
+            st.table_open = true
+            st.table_attrs = ""
+            st.table_rows.clear()
+            st.table_headers.clear()
+            st.table_cell_headers.clear()
+            st.table_rows.push(row.1)
+            st.table_headers.push(row.0)
+            st.table_cell_headers.push(row.2)
+            continue
+        }
+        if tx_try_heading(line) is .Some(sig) {
+            tx_close_block(mut st)?
+            tx_close_lists(mut st)
+            let level = line.byte(1) - '0'
+            let attrs = tx_merge_clear(sig.attrs, st.pending_clear)
+            st.pending_clear = ""
+            st.out.push("<h${level}")
+            st.out.push(attrs)
+            st.out.push(">")
+            st.out.push(tx_inline(sig.content, st.aliases)?)
+            st.out.push("</h${level}>\n")
+            continue
+        }
+        if tx_try_paragraph(line) is .Some(sig) {
+            tx_close_block(mut st)?
+            tx_close_lists(mut st)
+            tx_start_paragraph(mut st, sig.attrs, sig.content, 0)
+            continue
+        }
+        if tx_try_blockquote(line) is .Some(sig) {
+            tx_close_block(mut st)?
+            tx_close_lists(mut st)
+            tx_start_quote(mut st, sig.attrs, sig.content, sig.cite, false)
+            continue
+        }
+        if tx_try_footnote(line) is .Some(sig) {
+            tx_close_block(mut st)?
+            tx_close_lists(mut st)
+            tx_start_paragraph(mut st, sig.attrs, sig.content, sig.footnote)
+            continue
+        }
+        if tx_try_list(line) is .Some(lm) {
+            tx_close_block(mut st)?
+            tx_append_list_item(mut st, lm.0, lm.1, lm.2)?
+            continue
+        }
+        tx_close_lists(mut st)
+        if st.block_kind == 0 {
+            tx_start_paragraph(mut st, "", line, 0)
+        } else {
+            tx_append_paragraph_line(mut st, line)
+        }
+    }
+    tx_close_block(mut st)?
+    tx_close_lists(mut st)
+    tx_close_table(mut st)?
+    tx_close_deflist(mut st)?
+    tx_close_code(mut st)
+    tx_close_raw(mut st)
+    st.out
+}
+
+pub fn textile(source: str) -> str fails { Problem } {
+    tx_parse(source)?
+}
