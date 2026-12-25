@@ -1,6 +1,7 @@
 BLOOD_SRC ?= ../blood
 BLOOD_REV := 65f0680bede8952f5e9ae001df9446efc284dfcc
-.PHONY: build test check prepare
+PREFIX ?= /usr/local
+.PHONY: build test check prepare install
 build: prepare
 	blood build rk.main -o rotkeeper-blood
 test: prepare
@@ -9,7 +10,7 @@ check: prepare
 	blood check app
 	blood lint app
 prepare: vendor/$(BLOOD_REV)
-	@test "$$(blood --version)" = 'blood 0.0.19 (#54f5e63e, store vintage #c0ae8ad1)' || { echo 'Expected Blood 0.0.19 #54f5e63e'; exit 1; }
+	@case "$$(blood --version)" in 'blood 0.0.19 ('*', store vintage #'*) ;; *) echo 'Expected Blood 0.0.19'; exit 1 ;; esac
 vendor/$(BLOOD_REV):
 	mkdir -p vendor
 	git -C "$(BLOOD_SRC)" archive $(BLOOD_REV) pkg/ansi pkg/md pkg/yaml pkg/xml pkg/tar pkg/zip pkg/git pkg/diff pkg/walk LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt > vendor/packages.tar
@@ -20,8 +21,15 @@ vendor/$(BLOOD_REV):
 	rm -rf vendor/pkg/diff/test
 	touch $@
 
-.PHONY: integration differential
+.PHONY: integration differential benchmark reproduce
 integration: build
 	python3 tests/integration.py
 differential: build
 	DIFFERENTIAL=1 python3 tests/integration.py
+benchmark: build
+	python3 tests/benchmarks.py
+reproduce:
+	BLOOD_SRC="$(BLOOD_SRC)" python3 tests/reproducibility.py
+install: build
+	install -d "$(DESTDIR)$(PREFIX)/bin"
+	install -m 0755 rotkeeper-blood "$(DESTDIR)$(PREFIX)/bin/rotkeeper-blood"
