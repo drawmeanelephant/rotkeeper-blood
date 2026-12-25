@@ -1,14 +1,14 @@
-rotkeeper-blood render — Render Markdown tombs into HTML (v0.10.0)
+rotkeeper-blood render — Render Markdown and Textile tombs into HTML (v0.10.0)
 
 Usage:
   rotkeeper-blood render [options]
 
 Description:
-  Converts Markdown sources under the configured content directory into
-  wrapped HTML tombs under the output directory with the native renderer.
+  Converts Markdown and Textile sources under the configured content directory
+  into wrapped HTML tombs under the output directory with the native renderer.
 
 Options:
-  --page PATH      Render one content-relative Markdown source (repeatable)
+  --page PATH      Render one content-relative Markdown or Textile source (repeatable)
   --dry-run        Preview actions without writing output
   --verbose        Show detailed logs
   --help, -h       Show this help message and exit

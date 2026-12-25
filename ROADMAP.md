@@ -3,7 +3,7 @@
 0. Trace dispatcher, environment, adapter and harness. Pin both references and record differences.
 1. Compile a standalone command, discover roots, validate YAML and layouts, smoke-test Markdown and report site health.
 2. Render real Markdown through existing themes, mirror assets and track page paths. Compare with an isolated oracle before extending the supported surface.
-3. Close Markdown, navigation, sidecar, extension and template gaps. Classify body, link and whole-page diffs independently across the 133 Markdown sources.
+3. Close Markdown, navigation, sidecar, extension and template gaps. Classify body, link and whole-page diffs independently across the 133 Markdown and 2 Textile sources.
 4. Port init and new, then assets, scan, glue, links and accessibility. Add pack, framework release and bump. Finish reports, DIP, binder and the smoke matrix.
 5. Evaluate additional formats independently. Test format precedence and output collisions for supported formats.
 6. Rebuild unchanged sites that use supported features in all layouts on supported targets. Verify clean and incremental reproducibility and audit licenses and dependencies. Measure startup, config, discovery, page, site, incremental and packaging times, peak memory, size and child process count before releasing.
@@ -20,7 +20,7 @@ Oliver is a comparison tool during development. A new Oliver feature does not au
 2. Check for a maintained Blood library. Decide whether the publishing benefit warrants ongoing implementation and testing. Record the decision as supported, deferred or out of scope in [COMPATIBILITY.md](COMPATIBILITY.md).
 3. For supported behavior, add fixtures and compare against the reference. For excluded behavior, test an actionable diagnostic before publication and document a safe way to keep publishing. Never silently skip a source or expose private comments.
 
-[Cooklang](https://github.com/drawmeanelephant/rotkeeper-blood/issues/14) is the first decision. The two recipes may remain on the original pipeline indefinitely. Evaluate Oliver-specific extensions such as math and embeds separately. Keep testing the existing Markdown corpus even if the mixed-format site never builds in full.
+[Textile](https://github.com/drawmeanelephant/rotkeeper-blood/issues/13) is supported natively. [Cooklang](https://github.com/drawmeanelephant/rotkeeper-blood/issues/14) is the next format decision; the two recipes may remain on the original pipeline indefinitely. Evaluate Oliver-specific extensions such as math and embeds separately. Keep testing the existing Markdown and Textile corpus even if the mixed-format site never builds in full.
 
 ## GitHub work queue
 

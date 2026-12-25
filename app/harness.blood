@@ -1138,7 +1138,7 @@ priv fn h_failure_paths(mut h: Harness, tmp: str, style: str) -> () needs { std.
         h_check(mut h, pc == 1 && po.contains(needle), 1, "$style preflight rejects $label markdown extension", "code=$pc out=$po err=$pe")
     }
 
-    for (label, key, value, needle) in [("textile", "input_format", "textile", "not supported by the native renderer"), ("xhtml", "render_profile", "xhtml", "not supported by the native renderer")] {
+    for (label, key, value, needle) in [("xhtml", "render_profile", "xhtml", "not supported by the native renderer")] {
         let dst = "$tmp/$style-fail-$label"
         h_copy_tree(base, dst)?
         let cfg = if key == "input_format" { "$base_cfg".replace("input_format: markdown", "input_format: $value") } else { "$base_cfg".replace("render_profile: html", "render_profile: $value") }
@@ -1151,6 +1151,17 @@ priv fn h_failure_paths(mut h: Harness, tmp: str, style: str) -> () needs { std.
             h_check(mut h, rc == 1 && re.contains(needle), 1, "$style render rejects $label", "code=$rc out=$ro err=$re")
         } else { h_check(mut h, false, 172, "$style $label fixture loads", e) }
     }
+
+    let textile_fmt = "$tmp/$style-textile-format"
+    h_copy_tree(base, textile_fmt)?
+    h_write(textile_fmt, "bones/config/rotkeeper.yaml", "$base_cfg".replace("input_format: markdown", "input_format: textile"))?
+    let (tpc, tpo, tpe) = h_preflight(textile_fmt, false)
+    h_check(mut h, tpc == 0 && tpo.contains("Native preflight: PASS (textile → html)"), 1, "$style preflight accepts textile input_format", "code=$tpc out=$tpo err=$tpe")
+    let (t_opt, t_err) = h_load(textile_fmt, true, true, true)
+    if t_opt is .Some(ts) {
+        let (trc, tro, tre) = h_render(ts, [], false)
+        h_check(mut h, trc == 0, 1, "$style render accepts textile input_format", "code=$trc out=$tro err=$tre")
+    } else { h_check(mut h, false, 172, "$style textile format fixture loads", t_err) }
 
     let unsafe = "$tmp/$style-fail-unsafe-template"
     h_copy_tree(base, unsafe)?
@@ -1240,9 +1251,9 @@ priv fn h_failure_paths(mut h: Harness, tmp: str, style: str) -> () needs { std.
     h_check(mut h, rpc == 1 && rpe.contains("Pandoc renderer has been removed"), 133, "render rejects removed pandoc renderer", "code=$rpc out=$rpo err=$rpe")
 
     let (mpc, mpo, mpe) = h_render(base_s, ["missing.md"], false)
-    h_check(mut h, mpc == 1 && mpe.contains("expected an existing Markdown path"), 1, "render rejects missing --page", "code=$mpc out=$mpo err=$mpe")
+    h_check(mut h, mpc == 1 && mpe.contains("expected an existing Markdown or Textile path"), 1, "render rejects missing --page", "code=$mpc out=$mpo err=$mpe")
     let (upc, upo, upe) = h_render(base_s, ["../escape.md"], false)
-    h_check(mut h, upc == 1 && upe.contains("expected an existing Markdown path"), 1, "render rejects unsafe --page", "code=$upc out=$upo err=$upe")
+    h_check(mut h, upc == 1 && upe.contains("expected an existing Markdown or Textile path"), 1, "render rejects unsafe --page", "code=$upc out=$upo err=$upe")
 
     let collision = "$tmp/$style-fail-collision"
     h_copy_tree(base, collision)?
