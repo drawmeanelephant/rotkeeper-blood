@@ -66,3 +66,13 @@ test "textile unsupported syntax stays literal in paragraphs" {
     assert textile("The table syntax |_.below|_.does|_.not| survives.")? == "<p>The table syntax |<em>.below|</em>.does|_.not| survives.</p>\n"
     assert textile("as does the bc. code block and the fn1. footnote.")? == "<p>as does the bc. code block and the fn1. footnote.</p>\n"
 }
+
+test "xhtml profile rejects raw textile blocks" {
+    assert textile_profile("h1. T\n\nbc. <b>x</b>", "xhtml")? == "<h1>T</h1>\n<pre><code>&lt;b&gt;x&lt;/b&gt;\n</code></pre>\n"
+    assert textile_profile("a <b>x</b> b", "xhtml")? == "<p>a &lt;b&gt;x&lt;/b&gt; b</p>\n"
+    for bad in ["pre. <b>x</b>", "pre.. <b>x</b>\n\nmore", "notextile. <b>x</b>", "notextile.. <b>x</b>\n\nmore", "==\n<b>x</b>\n=="] {
+        let msg = textile_profile(bad, "xhtml") catch { Problem { message } => message }
+        assert msg.contains("RawHtmlNotXmlWellFormed")
+    }
+    assert textile_profile("pre. <b>x</b>", "html")? == "<pre><b>x</b>\n</pre>\n"
+}

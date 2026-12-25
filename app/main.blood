@@ -13,7 +13,7 @@ priv fn top_help(version: str) -> str {
     out.push("Commands:\n")
     out.push("  preflight   Report native renderer availability and compatibility\n")
     out.push("  status      Display environment health status reports\n")
-    out.push("  render      Convert Markdown and Textile content into HTML with the native renderer\n")
+    out.push("  render      Convert Markdown and Textile content into HTML or XHTML with the native renderer\n")
     out.push("  assets      Mirror assets and generate a checksum manifest\n")
     out.push("  pack        Archive output, content or the full system into tar.gz tombs\n")
     out.push("  release     Package the canonical framework distribution zip\n")
@@ -68,7 +68,7 @@ priv fn status_help() -> str {
 priv fn preflight_help(version: str) -> str {
     let out = "rotkeeper-blood preflight — Report native renderer availability (v$version)\n\n"
     out.push("Usage:\n  rotkeeper-blood preflight [options]\n\n")
-    out.push("Description:\n  Reports whether the native Markdown and Textile renderer is ready: validates\n  the site configuration, supported input format, render profile and markdown\n  extensions, and smoke-renders a one-heading document in memory. This is\n  the single renderer health check; render routes through the same check.\n\n")
+    out.push("Description:\n  Reports whether the native Markdown and Textile renderer is ready: validates\n  the site configuration, supported input format, HTML/XHTML render profile and\n  markdown extensions, and smoke-renders a one-heading document in memory. This is\n  the single renderer health check; render routes through the same check.\n\n")
     out.push("Options:\n")
     out.push("  --verbose        Show detailed findings\n")
     out.push("  --dry-run        Report the check without running the smoke render\n")
@@ -82,9 +82,9 @@ priv fn preflight_help(version: str) -> str {
 }
 
 priv fn render_help(version: str) -> str {
-    let out = "rotkeeper-blood render — Render Markdown and Textile tombs into HTML (v$version)\n\n"
+    let out = "rotkeeper-blood render — Render Markdown and Textile tombs into HTML or XHTML (v$version)\n\n"
     out.push("Usage:\n  rotkeeper-blood render [options]\n\n")
-    out.push("Description:\n  Converts Markdown and Textile sources under the configured content directory\n  into wrapped HTML tombs under the output directory with the native renderer.\n\n")
+    out.push("Description:\n  Converts Markdown and Textile sources under the configured content directory\n  into wrapped HTML or XHTML tombs under the output directory with the native renderer.\n\n")
     out.push("Options:\n")
     out.push("  --page PATH      Render one content-relative Markdown or Textile source (repeatable)\n")
     out.push("  --dry-run        Preview actions without writing output\n")
@@ -449,7 +449,6 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sy
     }
     let s = load_site(root, true, true, true)?
     if s.format != "markdown" && s.format != "textile" { fail error("input_format '${s.format_raw}' is not supported by the native renderer (only markdown and textile)") }
-    if s.profile != "html" { fail error("render_profile '${s.profile_raw}' is not supported by the native renderer (only html)") }
     Outcome { text: render(s, selection, dry, verbose && !quiet)?, code: 0 }
 }
 

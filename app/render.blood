@@ -48,7 +48,6 @@ priv fn page_html(s: Site, name: str, inventory: Vec<DocEntry>) -> str needs { s
             s.profile.clone()
         }
     }
-    if profile != "html" { fail error("unsupported render_profile '$profile', expected html") }
     let theme = page.typed.get("template") ?? ""
     let selected = if theme == "" { s.theme.clone() } else {
         if !relative(theme) { fail error("unsafe template path: $theme") }
@@ -71,9 +70,9 @@ priv fn page_html(s: Site, name: str, inventory: Vec<DocEntry>) -> str needs { s
         page.fields = move cleaned
     }
     let rendered = if name.ends_with(".textile") || (name.ends_with(".md") && s.format == "textile") {
-        textile(page.body)?
+        textile_profile(page.body, profile)?
     } else {
-        markdown(page.body, s.extensions)?
+        markdown_profile(page.body, s.extensions, profile)?
     }
     let body = if is_doc {
         let doc_nav = doc_navigation(inventory, doc_rel, title)
@@ -91,6 +90,11 @@ priv fn page_html(s: Site, name: str, inventory: Vec<DocEntry>) -> str needs { s
     if html.contains(slot) {
         let nav = navigation(s.config, prefix)?
         if nav != "" { html = replace_nav(html, slot, nav) }
+    }
+    if profile == "xhtml" {
+        validate_xml(std.bytes.of_str(html)) catch {
+            Problem { message } => fail error("XHTML document is not well-formed XML: $message"),
+        }
     }
     html
 }
@@ -116,7 +120,6 @@ priv fn source_stem(name: str) -> str {
 
 priv fn render(s: Site, selection: Vec<str>, dry: bool, verbose: bool) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Problem, std.sys.IoError } {
     if s.format != "markdown" && s.format != "textile" { fail error("input_format '${s.format_raw}' is not supported by the native renderer (only markdown and textile)") }
-    if s.profile != "html" { fail error("render_profile '${s.profile_raw}' is not supported by the native renderer (only html)") }
     let l = s.dirs
     let base = "${s.root}/${l.content}"
     let sources = files(base)?

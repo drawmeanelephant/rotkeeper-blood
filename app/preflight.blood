@@ -16,17 +16,17 @@ priv fn preflight(root: str, dry: bool, verbose: bool, quiet: bool) -> Outcome n
     if s.format != "markdown" && s.format != "textile" {
         return preflight_fail("input_format '${s.format_raw}' is not supported by the native renderer (only markdown and textile)")
     }
-    if s.profile != "html" {
-        return preflight_fail("render_profile '${s.profile_raw}' is not supported by the native renderer (only html)")
-    }
     let smoke = if s.format == "textile" {
-        textile("h1. Rotkeeper") catch { Problem { message } => return preflight_fail(message) }
+        textile_profile("h1. Rotkeeper", s.profile) catch { Problem { message } => return preflight_fail(message) }
     } else {
-        markdown("# Rotkeeper", s.extensions) catch { Problem { message } => return preflight_fail(message) }
+        markdown_profile("# Rotkeeper", s.extensions, s.profile) catch { Problem { message } => return preflight_fail(message) }
     }
     if smoke != "<h1>Rotkeeper</h1>\n" { return preflight_fail("native ${s.format} smoke render failed") }
+    if s.profile == "xhtml" {
+        validate_xml(std.bytes.of_str(smoke)) catch { Problem { message } => return preflight_fail("XHTML smoke validation failed: $message") }
+    }
     let out = ""
-    if verbose && !quiet { out.push("[INFO] Native preflight passed: ${s.format} → html\n") }
-    out.push("Native preflight: PASS (${s.format} → html).\n")
+    if verbose && !quiet { out.push("[INFO] Native preflight passed: ${s.format} → ${s.profile}\n") }
+    out.push("Native preflight: PASS (${s.format} → ${s.profile}).\n")
     Outcome { text: move out, code: 0 }
 }

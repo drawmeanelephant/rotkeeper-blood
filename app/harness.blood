@@ -1138,19 +1138,58 @@ priv fn h_failure_paths(mut h: Harness, tmp: str, style: str) -> () needs { std.
         h_check(mut h, pc == 1 && po.contains(needle), 1, "$style preflight rejects $label markdown extension", "code=$pc out=$po err=$pe")
     }
 
-    for (label, key, value, needle) in [("xhtml", "render_profile", "xhtml", "not supported by the native renderer")] {
-        let dst = "$tmp/$style-fail-$label"
-        h_copy_tree(base, dst)?
-        let cfg = if key == "input_format" { "$base_cfg".replace("input_format: markdown", "input_format: $value") } else { "$base_cfg".replace("render_profile: html", "render_profile: $value") }
-        h_write(dst, "bones/config/rotkeeper.yaml", cfg)?
-        let (pc, po, pe) = h_preflight(dst, false)
-        h_check(mut h, pc == 1 && po.contains(needle), 1, "$style preflight rejects $label", "code=$pc out=$po err=$pe")
-        let (o, e) = h_load(dst, true, true, true)
-        if o is .Some(ds) {
-            let (rc, ro, re) = h_render(ds, [], false)
-            h_check(mut h, rc == 1 && re.contains(needle), 1, "$style render rejects $label", "code=$rc out=$ro err=$re")
-        } else { h_check(mut h, false, 172, "$style $label fixture loads", e) }
-    }
+    let cook_fmt = "$tmp/$style-fail-cooklang"
+    h_copy_tree(base, cook_fmt)?
+    h_write(cook_fmt, "bones/config/rotkeeper.yaml", "$base_cfg".replace("input_format: markdown", "input_format: cooklang"))?
+    let (cpc, cpo, cpe) = h_preflight(cook_fmt, false)
+    h_check(mut h, cpc == 1 && cpo.contains("input_format 'cooklang' is not supported by the native renderer"), 1, "$style preflight rejects cooklang", "code=$cpc out=$cpo err=$cpe")
+    let (co, ce) = h_load(cook_fmt, true, true, true)
+    if co is .Some(cs) {
+        let (crc, cro, cre) = h_render(cs, [], false)
+        h_check(mut h, crc == 1 && cre.contains("input_format 'cooklang' is not supported by the native renderer"), 1, "$style render rejects cooklang", "code=$crc out=$cro err=$cre")
+    } else { h_check(mut h, false, 172, "$style cooklang fixture loads", ce) }
+
+    let xhtml_template = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<html xmlns=\"http://www.w3.org/1999/xhtml\">\n<head><title>$$title$$</title></head>\n<body>\n$$body$$\n</body>\n</html>\n"
+    let xhtml_site = "$tmp/$style-xhtml"
+    h_copy_tree(base, xhtml_site)?
+    h_write(xhtml_site, "bones/config/rotkeeper.yaml", "$base_cfg".replace("render_profile: html", "render_profile: xhtml").replace("default_template: theme-test.html", "default_template: theme-xhtml.html").replace("default: theme-test.html", "default: theme-xhtml.html"))?
+    h_write(xhtml_site, "${l.themes}/theme-xhtml.html", xhtml_template)?
+    h_write(xhtml_site, "${l.content}/xhtml.md", "---\ntitle: XHTML Page\n---\n# XHTML Page\n\nText & more.\n\n---\n\nline  \nbreak\n")?
+    let (xpc, xpo, xpe) = h_preflight(xhtml_site, false)
+    h_check(mut h, xpc == 0 && xpo.contains("Native preflight: PASS (markdown → xhtml)"), 1, "$style preflight accepts xhtml profile", "code=$xpc out=$xpo err=$xpe")
+    let (xo, xe) = h_load(xhtml_site, true, true, true)
+    if xo is .Some(xs) {
+        let (xrc, xro, xre) = h_render(xs, ["xhtml.md"], false)
+        let xhtml_out = if xrc == 0 { h_read(xhtml_site, "${l.output}/xhtml.html")? } else { "" }
+        h_check(mut h, xrc == 0 && xhtml_out.contains("<?xml version=\"1.0\"") && xhtml_out.contains("xmlns=\"http://www.w3.org/1999/xhtml\"") && xhtml_out.contains("<hr />") && xhtml_out.contains("<br />"), 1, "$style render emits XHTML wrapper and serialization", "code=$xrc out=$xro err=$xre")
+        let before_full = h_snapshot(xhtml_site)?
+        let (frc, fro, fre) = h_render(xs, [], false)
+        h_check(mut h, frc == 1 && fre.contains("RawHtmlNotXmlWellFormed") && h_snap_equal(before_full, h_snapshot(xhtml_site)?), 1, "$style xhtml full build rejects raw HTML before publication", "code=$frc out=$fro err=$fre")
+        h_write(xhtml_site, "${l.content}/raw.md", "---\ntitle: Raw\n---\n# Raw\n\n<b>bad</b>\n")?
+        let (rrc, rro, rre) = h_render(xs, ["raw.md"], false)
+        h_check(mut h, rrc == 1 && rre.contains("RawHtmlNotXmlWellFormed") && !h_exists(xhtml_site, "${l.output}/raw.html")?, 1, "$style xhtml page rejects raw HTML before publication", "code=$rrc out=$rro err=$rre")
+    } else { h_check(mut h, false, 172, "$style xhtml fixture loads", xe) }
+
+    let xhtml_bad_wrapper = "$tmp/$style-xhtml-bad-wrapper"
+    h_copy_tree(base, xhtml_bad_wrapper)?
+    h_write(xhtml_bad_wrapper, "bones/config/rotkeeper.yaml", "$base_cfg".replace("render_profile: html", "render_profile: xhtml"))?
+    h_write(xhtml_bad_wrapper, "${l.content}/xhtml.md", "---\ntitle: XHTML Page\n---\n# XHTML Page\n")?
+    let (bwo, bwe) = h_load(xhtml_bad_wrapper, true, true, true)
+    if bwo is .Some(bs) {
+        let (brc, bro, bre) = h_render(bs, ["xhtml.md"], false)
+        h_check(mut h, brc == 1 && bre.contains("XHTML document is not well-formed XML") && !h_exists(xhtml_bad_wrapper, "${l.output}/xhtml.html")?, 1, "$style xhtml profile rejects non-XML wrapper before publication", "code=$brc out=$bro err=$bre")
+    } else { h_check(mut h, false, 172, "$style xhtml bad wrapper fixture loads", bwe) }
+
+    let xhtml_override = "$tmp/$style-xhtml-override"
+    h_copy_tree(base, xhtml_override)?
+    h_write(xhtml_override, "${l.themes}/theme-xhtml.html", xhtml_template)?
+    h_write(xhtml_override, "${l.content}/xhtml-page.md", "---\ntitle: XHTML Page\ntemplate: theme-xhtml.html\nrender_profile: xhtml\n---\n# XHTML Page\n")?
+    let (ovo, ove) = h_load(xhtml_override, true, true, true)
+    if ovo is .Some(os) {
+        let (orc, oro, ore) = h_render(os, ["xhtml-page.md"], false)
+        let override_out = if orc == 0 { h_read(xhtml_override, "${l.output}/xhtml-page.html")? } else { "" }
+        h_check(mut h, orc == 0 && override_out.contains("xmlns=\"http://www.w3.org/1999/xhtml\""), 1, "$style page render_profile overrides html site", "code=$orc out=$oro err=$ore")
+    } else { h_check(mut h, false, 172, "$style xhtml override fixture loads", ove) }
 
     let textile_fmt = "$tmp/$style-textile-format"
     h_copy_tree(base, textile_fmt)?

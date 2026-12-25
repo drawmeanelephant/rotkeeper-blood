@@ -1,0 +1,71 @@
+namespace rk
+
+priv fn xml_ok(text: str) -> bool {
+    validate_xml(std.bytes.of_str(text)) catch { Problem { .. } => return false }
+    true
+}
+
+priv fn xml_err(text: str) -> str {
+    validate_xml(std.bytes.of_str(text)) catch { Problem { message } => return message }
+    ""
+}
+
+test "xml validator accepts well-formed XHTML documents" {
+    assert xml_ok("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" lang=\"en\">\n<head><title>A &amp; B</title></head>\n<body><p class=\"lead\" id='p1'>Hello &lt;world&gt; &#65; &#x41;</p><br/><!-- note --><![CDATA[<raw>]]></body>\n</html>")
+    assert xml_ok("<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>x</p><br /></body></html>")
+    assert xml_ok("<x:root xmlns:x=\"urn:x\" x:attr=\"v\"><x:child/></x:root>")
+    assert xml_ok("<p xmlns:xml=\"http://www.w3.org/XML/1998/namespace\" xml:lang=\"en\"/>")
+    assert xml_ok("<p xmlns=\"\"/>")
+    assert xml_ok("<?xml version=\"1.0\"?><html/>")
+    assert xml_ok("<?foo bar?><html><?baz?></html>")
+    assert xml_ok("<!-- c --><html/>")
+    assert xml_ok("\u{FEFF}<html/>")
+    assert xml_ok("<html>\r\n<body/>\r\n</html>")
+    assert xml_ok("<!DOCTYPE html [<!ENTITY foo \"bar\">]><html>&foo;</html>")
+}
+
+test "xml validator rejects malformed structure" {
+    assert xml_err("<div><span></div></span>").contains("mismatched closing tag")
+    assert xml_err("<p>text").contains("unclosed element")
+    assert xml_err("<a/><b/>").contains("multiple root elements")
+    assert xml_err("   ").contains("no root element")
+    assert xml_err("x<a/>").contains("text outside the root element")
+    assert xml_err("<![CDATA[x]]><html/>").contains("CDATA outside the root element")
+    assert xml_err("<p></p a=\"1\">") != ""
+    assert xml_err("<p>a < b</p>") != ""
+    assert xml_err("<div><p") != ""
+}
+
+test "xml validator rejects raw HTML syntax errors" {
+    assert xml_err("<input disabled>") != ""
+    assert xml_err("<p a=\"1\" a=\"2\"/>") != ""
+    assert xml_err("<p><!-- bad -- comment --></p>") != ""
+    assert xml_err("<script>if (a < b) {}</script>") != ""
+}
+
+test "xml validator resolves namespaces and rejects unbound prefixes" {
+    assert xml_err("<y:tag y:a=\"1\"/>").contains("unbound namespace prefix")
+    assert xml_err("<p xmlns:a=\"u\" a:x=\"1\" b:x=\"2\" xmlns:b=\"u\"/>").contains("duplicate attribute")
+    assert xml_err("<p xmlns:a=\"u\" a:x=\"1\" a:x=\"2\"/>") != ""
+    assert xml_err("<p xmlns:xmlns=\"u\"/>").contains("xmlns prefix")
+    assert xml_err("<p xmlns:xml=\"u\"/>").contains("xml prefix")
+    assert xml_err("<p xmlns:a=\"http://www.w3.org/XML/1998/namespace\"/>").contains("only the xml prefix")
+    assert xml_err("<a:b:c xmlns:a=\"u\"/>").contains("more than one namespace separator")
+    assert xml_err("<p xmlns:a=\"u\"><a:x></a:y></p>").contains("mismatched closing tag")
+    assert xml_err("<p xmlns:a=\"\"><a:x/></p>").contains("unbound namespace prefix")
+}
+
+test "xml validator checks entities and declarations" {
+    assert xml_err("<p>&nbsp;</p>").contains("unknown entity")
+    assert xml_err("<p>&#X41;</p>").contains("invalid character reference")
+    assert xml_err("<p>&#0;</p>").contains("invalid character reference")
+    assert xml_err("<p>&#x110000;</p>").contains("invalid character reference")
+    assert xml_err("<p>&amp</p>").contains("invalid entity reference")
+    assert xml_err("<p a=\"&bogus;\"/>").contains("unknown entity")
+    assert xml_err(" <?xml version=\"1.0\"?><html/>").contains("XML declaration")
+    assert xml_err("<!-- c --><?xml version=\"1.0\"?><html/>").contains("XML declaration")
+    assert xml_err("<?xml encoding=\"UTF-8\"?><html/>").contains("version")
+    assert xml_err("<html/><!DOCTYPE html>").contains("DOCTYPE after")
+    assert xml_err("<!DOCTYPE html><!DOCTYPE html><html/>").contains("multiple DOCTYPE")
+    assert xml_err("<html><!ENTITY x \"y\"></html>") != ""
+}

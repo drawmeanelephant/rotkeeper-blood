@@ -803,7 +803,6 @@ def differential(root):
     excluded = [
         Path("home/content/recipes/necromancers-stew.cook"),
         Path("home/content/recipes/gravediggers-pie.cook"),
-        Path("home/content/docs/xhtml-profile.md"),
     ]
     for rel in excluded:
         (equiv / rel).unlink()
@@ -816,21 +815,24 @@ def differential(root):
     textile_pages = sorted(p.relative_to(sources) for p in sources.rglob("*.textile"))
     assert len(pages) == 133 and len(textile_pages) == 2
     xhtml = Path("docs/xhtml-profile.md")
+    assert xhtml in pages
     before = snapshot(native)
-    assert "xhtml" in invoke(native, "render", "--page", xhtml, expected=1).stderr
-    cook_page = invoke(native, "render", "--page", "recipes/necromancers-stew.cook", expected=1)
-    assert "recipes/necromancers-stew.cook: unsupported input (cooklang is not supported by the native renderer)" in cook_page.stderr
     full = invoke(native, "render", expected=1)
     assert "unsupported input (cooklang is not supported by the native renderer)" in full.stderr
     assert before == snapshot(native)
-    selected = [p for p in sorted(pages + textile_pages) if p != xhtml]
+    selected = sorted(pages + textile_pages)
     invoke(native, "render", *[a for p in selected for a in ("--page", p)])
     targets = {Path("output") / p.with_suffix(".html") for p in selected}
+    assert Path("output/docs/xhtml-profile.html") in targets
     assert set((native / "bones/manifest.txt").read_text().splitlines()) == set(map(str, targets))
     assert set(map(str, targets)) <= set((oracle / "bones/manifest.txt").read_text().splitlines())
     assert set((equiv / "bones/manifest.txt").read_text().splitlines()) == set(map(str, targets))
     assert {p.relative_to(native) for p in (native / "output").rglob("*.html")} == targets
     assert {p.relative_to(equiv) for p in (equiv / "output").rglob("*.html")} == targets
+    oracle_pages = {p.relative_to(oracle) for p in (oracle / "output").rglob("*.html")}
+    cook_pages = {Path("output/recipes/necromancers-stew.html"), Path("output/recipes/gravediggers-pie.html")}
+    assert cook_pages <= oracle_pages and cook_pages.isdisjoint(targets)
+    assert oracle_pages == targets | cook_pages
 
     def assets(site):
         return {name: digest for name, (_, digest) in snapshot(site / "output/assets").items()}
@@ -846,18 +848,16 @@ def differential(root):
 
     equivalent = {p for p in targets if (native / p).read_bytes() == (equiv / p).read_bytes()}
     assert equivalent == targets, sorted(str(p) for p in targets - equivalent)
-    for textile_page in [Path("output/docs/textile-guide.html"), Path("output/docs/textile-showcase.html")]:
-        assert textile_page in equivalent, textile_page
+    for special in [Path("output/docs/xhtml-profile.html"), Path("output/docs/textile-guide.html"), Path("output/docs/textile-showcase.html")]:
+        assert special in equivalent, special
     print(f"{len(equivalent)}/{len(targets)} identical full pages on equivalent source inventory, {len(assets(native))} identical assets")
 
     identical = {p for p in targets if (native / p).read_bytes() == (oracle / p).read_bytes()}
     different = targets - identical
-    for name in ["index", "404", "my-first-page", "field-station/index"]:
+    for name in ["index", "404", "my-first-page", "field-station/index", "docs/xhtml-profile"]:
         assert Path(f"output/{name}.html") in identical, name
-    assert all(p.parts[1] in ("docs", "help") for p in different)
-    assert different == {p for p in targets if p.parts[1] == "docs"}
-    print(f"full-site coverage: {len(identical)}/{len(targets)} identical pages against the 137-page reference build; {len(different)} docs pages differ because the reference inventory includes 1 excluded docs page (docs/xhtml-profile.md)")
-    print("Full-site differing pages:", *sorted(str(p) for p in different), sep="\n")
+    assert not different, sorted(str(p) for p in different)
+    print(f"full-site coverage: {len(identical)}/{len(targets)} identical pages against the 137-page reference build; {len(cook_pages)} Cooklang recipe pages remain excluded")
 
 
 def write_navigation_site(site, pages, templates, sidecars):
@@ -1105,8 +1105,7 @@ markdown_extensions: [comments]
       target: "docs/index.html"
       class: "txp-nav-link"
 """
-    shipped = sorted(p.name for p in (REFERENCE / "bones/templates").glob("*.html")
-                     if p.name != "theme-spooky-dark-xhtml.html")
+    shipped = sorted(p.name for p in (REFERENCE / "bones/templates").glob("*.html"))
     shipped_pages = {}
     for name in shipped:
         shipped_pages[f"shipped-{name[:-5]}.md"] = (
@@ -1535,7 +1534,7 @@ def status_fixture(root):
     prof = write_status_site(root / "status-profile-xhtml", config=(
         "project: Probe\nlayout_style: crypt\ninput_format: markdown\nrender_profile: xhtml\n"
         "markdown_extensions: [comments]\ndefault_template: test.html\n"))
-    assert_snapshot("preflight/fail-profile.txt", prof, invoke(prof, "preflight", expected=1).stdout)
+    assert_snapshot("preflight/pass-xhtml.txt", prof, invoke(prof, "preflight").stdout)
     upper = write_status_site(root / "status-upper-md", config=(
         "project: Probe\nlayout_style: crypt\ninput_format: MARKDOWN\nrender_profile: HTML\n"
         "markdown_extensions: [comments]\ndefault_template: test.html\n"))
@@ -2012,14 +2011,18 @@ def status_differential_fixture(root):
     rn = invoke(native, "preflight")
     assert ro.returncode == 0 and "Oliver preflight: PASS" in ro.stdout
     assert rn.returncode == 0 and "Native preflight: PASS (textile → html)." in rn.stdout
-    for label, extra in [("cooklang", "input_format: cooklang\n"),
-                         ("xhtml", "render_profile: xhtml\n")]:
-        oracle, native = pair(f"preflight-{label}", lambda s, e=extra: (s / "bones/config/rotkeeper.yaml").write_text(
-            "project: Probe\nlayout_style: crypt\ndefault_template: test.html\nmarkdown_extensions: [comments]\n" + e))
-        ro = ref_run(oracle, "preflight")
-        rn = invoke(native, "preflight", expected=1)
-        assert ro.returncode == 0 and "Oliver preflight: PASS" in ro.stdout
-        assert "Native preflight: FAIL." in rn.stdout and "not supported by the native renderer" in rn.stdout
+    oracle, native = pair("preflight-cooklang", lambda s: (s / "bones/config/rotkeeper.yaml").write_text(
+        "project: Probe\nlayout_style: crypt\ndefault_template: test.html\nmarkdown_extensions: [comments]\ninput_format: cooklang\n"))
+    ro = ref_run(oracle, "preflight")
+    rn = invoke(native, "preflight", expected=1)
+    assert ro.returncode == 0 and "Oliver preflight: PASS" in ro.stdout
+    assert "Native preflight: FAIL." in rn.stdout and "not supported by the native renderer" in rn.stdout
+    oracle, native = pair("preflight-xhtml", lambda s: (s / "bones/config/rotkeeper.yaml").write_text(
+        "project: Probe\nlayout_style: crypt\ndefault_template: test.html\nmarkdown_extensions: [comments]\nrender_profile: xhtml\n"))
+    ro = ref_run(oracle, "preflight")
+    rn = invoke(native, "preflight")
+    assert ro.returncode == 0 and "Oliver preflight: PASS" in ro.stdout
+    assert rn.returncode == 0 and "Native preflight: PASS (markdown → xhtml)." in rn.stdout
     oracle, native = pair("preflight-upper-md", lambda s: (s / "bones/config/rotkeeper.yaml").write_text(
         "project: Probe\nlayout_style: crypt\ninput_format: MARKDOWN\nrender_profile: html\n"
         "markdown_extensions: [comments]\ndefault_template: test.html\n"))
@@ -2030,8 +2033,8 @@ def status_differential_fixture(root):
         "project: Probe\nlayout_style: crypt\ninput_format: markdown\nrender_profile: XHTML\n"
         "markdown_extensions: [comments]\ndefault_template: test.html\n"))
     ro = ref_run(oracle, "preflight")
-    rn = invoke(native, "preflight", expected=1)
-    assert ro.returncode == 0 and "Native preflight: FAIL." in rn.stdout
+    rn = invoke(native, "preflight")
+    assert ro.returncode == 0 and rn.returncode == 0 and "Native preflight: PASS (markdown → xhtml)." in rn.stdout
 
     # help and version provenance
     for args in [("status", "--help"), ("preflight", "--help")]:
@@ -3730,6 +3733,200 @@ def harness_fixture(root):
     print("test and smoke harness fixture passed")
 
 
+XHTML_TEMPLATE = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<html xmlns=\"http://www.w3.org/1999/xhtml\">\n<head><title>$title$</title></head>\n<body>\n$body$\n</body>\n</html>\n"
+HTML_TEMPLATE = "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>$title$</title></head><body>$body$</body></html>\n"
+
+
+def xhtml_config(profile="html", default="h.html", extra=""):
+    return ("project: Probe\nlayout_style: crypt\ninput_format: markdown\n"
+            f"render_profile: {profile}\nmarkdown_extensions: [comments, highlights, callouts]\n"
+            f"default_template: {default}\n" + extra)
+
+
+def assert_well_formed_xml(path):
+    import xml.etree.ElementTree as ET
+    data = path.read_bytes()
+    ET.fromstring(data)
+    if shutil.which("xmllint"):
+        subprocess.run(["xmllint", "--noout", str(path)], check=True, capture_output=True)
+    return data
+
+
+def xhtml_fixture(root):
+    templates = {"h.html": HTML_TEMPLATE, "x.html": XHTML_TEMPLATE}
+    rich = ("---\ntitle: \"XHTML & Page\"\ntemplate: x.html\nrender_profile: xhtml\n---\n"
+            "# XHTML Page\n\nText & more with **bold**, *em*, `code`, [link](index.md), and <https://example.com>.\n\n"
+            "---\n\nline  \nbreak\n\n![alt](i.png)\n\n"
+            "| A | B |\n| --- | --- |\n| 1 | 2 |\n\n"
+            "- one\n- two\n\n> quote\n\n"
+            "> [!note] Callout\n> body\n\n"
+            "==highlight== %%private%%\n\n"
+            "[angle](<index.md>) and ![<b>alt</b>](i.png)\n")
+    site = root / "xhtml-profile"
+    write_template_site(site, xhtml_config(), templates, {
+        "index.md": "---\ntitle: Home\n---\n# Home\n",
+        "xhtml.md": rich,
+        "safe.textile": "---\ntitle: Safe Textile\ntemplate: x.html\nrender_profile: xhtml\n---\nh1. Safe\n\nbc. <b>escaped</b>\n",
+        "raw.md": "---\ntitle: Raw\ntemplate: x.html\nrender_profile: xhtml\n---\n# Raw\n\n<b>bad</b>\n",
+        "raw-block.md": "---\ntitle: Raw Block\ntemplate: x.html\nrender_profile: xhtml\n---\n<div>bad</div>\n",
+        "raw-comment.md": "---\ntitle: Raw Comment\ntemplate: x.html\nrender_profile: xhtml\n---\n<!-- bad -->\n",
+        "raw-table.md": "---\ntitle: Raw Table\ntemplate: x.html\nrender_profile: xhtml\n---\n| A |\n| - |\n| <b>bad</b> |\n",
+        "raw-callout.md": "---\ntitle: Raw Callout\ntemplate: x.html\nrender_profile: xhtml\n---\n> [!note] <b>bad</b>\n> body\n",
+        "raw-highlight.md": "---\ntitle: Raw Highlight\ntemplate: x.html\nrender_profile: xhtml\n---\n==<b>bad</b>==\n",
+        "raw-pre.textile": "---\ntitle: Raw Pre\ntemplate: x.html\nrender_profile: xhtml\n---\nh1. T\n\npre. <b>bad</b>\n",
+        "raw-notextile.textile": "---\ntitle: Raw Notextile\ntemplate: x.html\nrender_profile: xhtml\n---\nh1. T\n\nnotextile. <b>bad</b>\n",
+        "raw-eq.textile": "---\ntitle: Raw Eq\ntemplate: x.html\nrender_profile: xhtml\n---\nh1. T\n\n==\n<b>bad</b>\n==\n",
+    }, {})
+    invoke(site, "render", "--page", "index.md", "--page", "xhtml.md", "--page", "safe.textile")
+    xhtml_out = assert_well_formed_xml(site / "output/xhtml.html")
+    assert xhtml_out.startswith(b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+    assert b'xmlns="http://www.w3.org/1999/xhtml"' in xhtml_out
+    assert b"<hr />" in xhtml_out and b"<br />" in xhtml_out and b"<img src=\"i.png\"" in xhtml_out
+    assert b"&lt;b&gt;alt&lt;/b&gt;" in xhtml_out
+    assert b"private" not in xhtml_out
+    assert (site / "output/index.html").read_text().startswith("<!DOCTYPE html>")
+    safe = assert_well_formed_xml(site / "output/safe.html")
+    assert b"&lt;b&gt;escaped&lt;/b&gt;" in safe
+    for page in ["raw.md", "raw-block.md", "raw-comment.md", "raw-table.md", "raw-callout.md", "raw-highlight.md",
+                 "raw-pre.textile", "raw-notextile.textile", "raw-eq.textile"]:
+        before = snapshot(site)
+        result = invoke(site, "render", "--page", page, expected=1)
+        assert "RawHtmlNotXmlWellFormed" in result.stderr, page
+        assert snapshot(site) == before, page
+        assert not (site / "output" / Path(page).with_suffix(".html").name).exists(), page
+
+    clean = root / "xhtml-site"
+    write_template_site(clean, xhtml_config("xhtml", "x.html"), templates, {
+        "index.md": "---\ntitle: Home\n---\n# Home\n\nText & more.\n\n---\n\nline  \nbreak\n",
+        "textile.textile": "---\ntitle: Textile\n---\nh1. Textile\n\nbc. <b>escaped</b>\n",
+    }, {})
+    assert invoke(clean, "preflight").stdout == "Native preflight: PASS (markdown → xhtml).\n"
+    invoke(clean, "render")
+    assert_well_formed_xml(clean / "output/index.html")
+    assert_well_formed_xml(clean / "output/textile.html")
+    assert b'xmlns="http://www.w3.org/1999/xhtml"' in (clean / "output/index.html").read_bytes()
+    (clean / "home/content/raw.md").write_text("---\ntitle: Raw\n---\n# Raw\n\n<b>bad</b>\n")
+    before_raw = snapshot(clean)
+    result = invoke(clean, "render", expected=1)
+    assert "RawHtmlNotXmlWellFormed" in result.stderr
+    assert snapshot(clean) == before_raw
+    (clean / "home/content/raw.md").unlink()
+    (clean / "home/content/recipe.cook").write_text(">> recipe: Test\n")
+    before_cook = snapshot(clean)
+    result = invoke(clean, "render", expected=1)
+    assert "recipe.cook: unsupported input (cooklang is not supported by the native renderer)" in result.stderr
+    assert snapshot(clean) == before_cook
+    assert "1 md/1 textile/1 cook" in invoke(clean, "status", "--short").stdout
+    (clean / "home/content/recipe.cook").unlink()
+    invoke(clean, "render")
+    assert_well_formed_xml(clean / "output/index.html")
+    assert_well_formed_xml(clean / "output/textile.html")
+
+    override = root / "xhtml-override"
+    write_template_site(override, xhtml_config("xhtml", "x.html"), templates, {
+        "index.md": "---\ntitle: Home\n---\n# Home\n",
+        "html-page.md": "---\ntitle: HTML Page\ntemplate: h.html\nrender_profile: html\n---\n# HTML Page\n\n<b>raw</b>\n",
+    }, {})
+    invoke(override, "render")
+    assert (override / "output/html-page.html").read_text().startswith("<!DOCTYPE html>")
+    assert b"<b>raw</b>" in (override / "output/html-page.html").read_bytes()
+    assert_well_formed_xml(override / "output/index.html")
+
+    bad_wrapper = root / "xhtml-bad-wrapper"
+    write_template_site(bad_wrapper, xhtml_config("xhtml", "h.html"), templates, {
+        "index.md": "---\ntitle: Home\n---\n# Home\n",
+    }, {})
+    before = snapshot(bad_wrapper)
+    result = invoke(bad_wrapper, "render", expected=1)
+    assert "XHTML document is not well-formed XML" in result.stderr
+    assert snapshot(bad_wrapper) == before
+    assert not (bad_wrapper / "output/index.html").exists()
+
+    bad_xml = root / "xhtml-bad-xml"
+    write_template_site(bad_xml, xhtml_config("xhtml", "bad.html"), {
+        "bad.html": "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><body><div></span></body></html>\n",
+    }, {"index.md": "---\ntitle: Home\n---\n# Home\n"}, {})
+    result = invoke(bad_xml, "render", expected=1)
+    assert "XHTML document is not well-formed XML" in result.stderr and "mismatched closing tag" in result.stderr
+    assert not (bad_xml / "output/index.html").exists()
+
+    bad_ns = root / "xhtml-bad-ns"
+    write_template_site(bad_ns, xhtml_config("xhtml", "bad.html"), {
+        "bad.html": "<?xml version=\"1.0\"?><x:root><x:child/></x:root>\n",
+    }, {"index.md": "---\ntitle: Home\n---\n# Home\n"}, {})
+    result = invoke(bad_ns, "render", expected=1)
+    assert "XHTML document is not well-formed XML" in result.stderr and "unbound namespace prefix" in result.stderr
+    assert not (bad_ns / "output/index.html").exists()
+
+    textile_preflight = root / "xhtml-textile-preflight"
+    write_template_site(textile_preflight, xhtml_config("xhtml", "x.html").replace("input_format: markdown", "input_format: textile"), templates, {
+        "index.md": "---\ntitle: Home\n---\nh1. Home\n",
+    }, {})
+    assert invoke(textile_preflight, "preflight").stdout == "Native preflight: PASS (textile → xhtml).\n"
+    print("xhtml profile, validation and failure fixture passed")
+
+
+def xhtml_differential_fixture(root):
+    templates = {"h.html": HTML_TEMPLATE, "x.html": XHTML_TEMPLATE}
+    rich = ("---\ntitle: \"XHTML & Page\"\ntemplate: x.html\nrender_profile: xhtml\n---\n"
+            "# XHTML Page\n\nText & more with **bold**, *em*, `code`, [link](index.md), and <https://example.com>.\n\n"
+            "---\n\nline  \nbreak\n\n![alt](i.png)\n\n"
+            "| A | B |\n| --- | --- |\n| 1 | 2 |\n\n"
+            "- one\n- two\n\n> quote\n\n"
+            "> [!note] Callout\n> body\n\n"
+            "==highlight== %%private%%\n\n"
+            "[angle](<index.md>) and ![<b>alt</b>](i.png)\n")
+    pages = {
+        "index.md": "---\ntitle: Home\n---\n# Home\n",
+        "xhtml.md": rich,
+        "textile.textile": "---\ntitle: Textile\ntemplate: x.html\nrender_profile: xhtml\n---\nh1. Textile\n\nbc. <b>escaped</b>\n",
+        "html-page.md": "---\ntitle: HTML Page\ntemplate: h.html\nrender_profile: html\n---\n# HTML Page\n\n<b>raw</b>\n",
+    }
+    for label, config, extra_pages in [
+        ("page-profile", xhtml_config("html", "h.html"), pages),
+        ("site-profile", xhtml_config("xhtml", "x.html"), {
+            "index.md": "---\ntitle: Home\n---\n# Home\n\nText & more.\n\n---\n\nline  \nbreak\n",
+            "textile.textile": "---\ntitle: Textile\n---\nh1. Textile\n\nbc. <b>escaped</b>\n",
+        }),
+    ]:
+        oracle, native = root / f"xhtml-{label}-oracle", root / f"xhtml-{label}-native"
+        for site in (oracle, native):
+            export(site)
+            write_template_site(site, config, templates, extra_pages, {})
+        subprocess.run(["bash", "rotkeeper.sh", "render"], cwd=oracle, check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        invoke(native, "render")
+        expected = sorted(p.relative_to(oracle / "output") for p in (oracle / "output").rglob("*.html"))
+        actual = sorted(p.relative_to(native / "output") for p in (native / "output").rglob("*.html"))
+        assert actual == expected, (label, actual, expected)
+        for rel in expected:
+            assert (native / "output" / rel).read_bytes() == (oracle / "output" / rel).read_bytes(), (label, rel)
+        if "xhtml.html" in [p.name for p in expected]:
+            assert_well_formed_xml(native / "output/xhtml.html")
+            assert_well_formed_xml(oracle / "output/xhtml.html")
+        print(f"xhtml differential fixture {label}: {len(expected)}/{len(expected)} pages match the reference")
+
+    for label, page_name, content in [
+        ("markdown-raw", "raw.md", "---\ntitle: Raw\ntemplate: x.html\nrender_profile: xhtml\n---\n# Raw\n\n<b>bad</b>\n"),
+        ("textile-pre", "raw.textile", "---\ntitle: Raw\ntemplate: x.html\nrender_profile: xhtml\n---\nh1. T\n\npre. <b>bad</b>\n"),
+    ]:
+        oracle, native = root / f"xhtml-{label}-oracle", root / f"xhtml-{label}-native"
+        for site in (oracle, native):
+            export(site)
+            write_template_site(site, xhtml_config("html", "h.html"), templates, {
+                "index.md": "---\ntitle: Home\n---\n# Home\n",
+                page_name: content,
+            }, {})
+        ro = ref_run(oracle, "render")
+        rn = invoke(native, "render", expected=1)
+        assert ro.returncode != 0 and rn.returncode != 0
+        assert "RawHtmlNotXmlWellFormed" in rn.stderr
+        assert "RawHtmlNotXmlWellFormed" in ro.stdout
+        assert not (oracle / "output" / Path(page_name).with_suffix(".html").name).exists()
+        assert not (native / "output" / Path(page_name).with_suffix(".html").name).exists()
+    print("xhtml differential fixture: raw HTML fails closed in both renderers")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="rotkeeper-blood-") as temp:
         layouts(Path(temp))
@@ -3739,6 +3936,7 @@ if __name__ == "__main__":
         template_fixture(Path(temp))
         status_fixture(Path(temp))
         cooklang_fixture(Path(temp))
+        xhtml_fixture(Path(temp))
         markdown_fixture(Path(temp), os.getenv("DIFFERENTIAL") == "1")
         links_a11y_fixture(Path(temp))
         pack_fixture(Path(temp))
@@ -3762,3 +3960,4 @@ if __name__ == "__main__":
             release_differential_fixture(Path(temp))
             bump_differential_fixture(Path(temp))
             docs_commands_differential_fixture(Path(temp))
+            xhtml_differential_fixture(Path(temp))

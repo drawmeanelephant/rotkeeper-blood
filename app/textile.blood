@@ -1769,7 +1769,7 @@ priv fn tx_collect_aliases(lines: Vec<str>) -> Map<str, str> {
     aliases
 }
 
-priv fn tx_parse(source: str) -> str fails { Problem } {
+priv fn tx_parse(source: str, reject_raw: bool) -> str fails { Problem } {
     let lines = tx_lines(source)
     let aliases = tx_collect_aliases(lines)
     let st = TxState { aliases: aliases }
@@ -1778,6 +1778,7 @@ priv fn tx_parse(source: str) -> str fails { Problem } {
             if st.raw_kind == 2 {
                 tx_close_raw(mut st)
             } else {
+                if reject_raw { fail error("RawHtmlNotXmlWellFormed: raw HTML is not allowed under render_profile: xhtml; remove raw HTML or switch the page to render_profile: html") }
                 tx_close_block(mut st)?
                 tx_close_lists(mut st)
                 tx_close_table(mut st)?
@@ -1884,6 +1885,7 @@ priv fn tx_parse(source: str) -> str fails { Problem } {
             tx_close_table(mut st)?
             tx_close_code(mut st)
             if sig.attrs.contains("data-pre=\"1\"") {
+                if reject_raw { fail error("RawHtmlNotXmlWellFormed: raw HTML is not allowed under render_profile: xhtml; remove raw HTML or switch the page to render_profile: html") }
                 st.code_kind = 2
                 st.code_extended = true
                 st.code_attrs = sig.attrs.replace(" data-pre=\"1\"", "")
@@ -1905,6 +1907,7 @@ priv fn tx_parse(source: str) -> str fails { Problem } {
             tx_close_lists(mut st)
             tx_close_table(mut st)?
             let pre = sig.attrs.contains("data-pre=\"1\"")
+            if pre && reject_raw { fail error("RawHtmlNotXmlWellFormed: raw HTML is not allowed under render_profile: xhtml; remove raw HTML or switch the page to render_profile: html") }
             st.code_kind = if pre { 2 } else { 1 }
             st.code_extended = false
             st.code_attrs = sig.attrs.replace(" data-pre=\"1\"", "")
@@ -1913,6 +1916,7 @@ priv fn tx_parse(source: str) -> str fails { Problem } {
             continue
         }
         if tx_try_notextile(line) is .Some(sig) {
+            if reject_raw { fail error("RawHtmlNotXmlWellFormed: raw HTML is not allowed under render_profile: xhtml; remove raw HTML or switch the page to render_profile: html") }
             tx_close_block(mut st)?
             tx_close_lists(mut st)
             tx_close_table(mut st)?
@@ -2022,5 +2026,10 @@ priv fn tx_parse(source: str) -> str fails { Problem } {
 }
 
 pub fn textile(source: str) -> str fails { Problem } {
-    tx_parse(source)?
+    tx_parse(source, false)?
+}
+
+pub fn textile_profile(source: str, profile: str) -> str fails { Problem } {
+    if profile == "xhtml" { return tx_parse(source, true)? }
+    textile(source)?
 }

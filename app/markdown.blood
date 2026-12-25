@@ -1796,6 +1796,32 @@ priv fn tokenize_tags(text: str, mut st: State) -> str {
             i = j
             continue
         }
+        if b == '!' && i + 1 < n && text.byte(i + 1) == '[' {
+            let j = i + 2
+            let depth: u64 = 1
+            while j < n && depth > 0 {
+                let c = text.byte(j)
+                if c == '\\' && j + 1 < n { j += 2; continue }
+                if c == '`' {
+                    if code_span_end(text, j) is .Some(end) { j = end; continue }
+                }
+                if c == '[' { depth += 1 }
+                else if c == ']' { depth -= 1 }
+                j += 1
+            }
+            if depth == 0 {
+                out.push(text[i..j])
+                i = j
+                continue
+            }
+        }
+        if b == ']' && i + 1 < n && text.byte(i + 1) == '(' {
+            if link_target_end(text, i + 1) is .Some(end) {
+                out.push(text[i..end])
+                i = end
+                continue
+            }
+        }
         if b == '<' {
             if autolink_end(text, i) is .Some(end) {
                 out.push(text[i..end])
@@ -1921,11 +1947,10 @@ priv fn verify_placeholders(html: str, st: State) -> bool fails { Problem } {
     true
 }
 
-priv fn markdown(source: str, extensions: Vec<str>) -> str fails { Problem } {
+priv fn markdown_impl(source: str, clean: str, extensions: Vec<str>) -> str fails { Problem } {
     let comments = extensions.contains("comments")
     let highlights = extensions.contains("highlights")
     let callouts = extensions.contains("callouts")
-    let clean = if comments { strip_block_comments(source)? } else { source.clone() }
     let st = State.new(source)
     let marked = if highlights { convert_highlights(clean, mut st)? } else { clean.clone() }
     let prepared = prepare_blocks(marked, callouts, comments, mut st)?
@@ -1943,4 +1968,98 @@ priv fn markdown(source: str, extensions: Vec<str>) -> str fails { Problem } {
     html = restore_raw_blocks(html, st)
     let _ = verify_placeholders(html, st)?
     html
+}
+
+priv fn inline_has_raw(mut inl: md.Inlines, bytes: [u8]) -> bool {
+    let found = false
+    let img_depth: u64 = 0
+    inl.parse(bytes) { ev =>
+        match ev {
+            .Html { .. } => { if img_depth == 0 { found = true } }
+            .Image { .. } => { img_depth += 1 }
+            .EndImage => { if img_depth > 0 { img_depth -= 1 } }
+            _ => {}
+        }
+    }
+    found
+}
+
+priv fn table_body_has_raw(body: [u8], mut inl: md.Inlines) -> bool {
+    let pos: u64 = 0
+    while pos < body.len {
+        let end = pos
+        while end < body.len && body[end] != '\n' { end += 1 }
+        let line = body[pos..end]
+        let cells: Vec<md.Span> = []
+        md.split_table_row(line, mut cells)
+        for sp in cells {
+            if inline_has_raw(mut inl, line[sp.start..sp.end]) { return true }
+        }
+        pos = if end < body.len { end + 1 } else { body.len }
+    }
+    false
+}
+
+priv fn markdown_has_raw_html(source: str) -> bool {
+    let found = false
+    md.parse_events(source, .CommonMark) { batch, mut inl =>
+        for i in 0..batch.events.len {
+            match batch.events[i] {
+                .Raw { .. } => { found = true }
+                .Para { text, .. } | .Heading { text, .. } => {
+                    if inline_has_raw(mut inl, batch.text[text.start..text.end]) { found = true }
+                }
+                .Table { text, layout } => {
+                    for c in layout.start..layout.end {
+                        let cell = batch.columns[c].cell
+                        if inline_has_raw(mut inl, batch.text[text.start + cell.start..text.start + cell.end]) { found = true }
+                    }
+                    let table_bytes = batch.text[text.start..text.end]
+                    if layout.body < table_bytes.len {
+                        if table_body_has_raw(table_bytes[layout.body..table_bytes.len], mut inl) { found = true }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+priv fn markdown(source: str, extensions: Vec<str>) -> str fails { Problem } {
+    let comments = extensions.contains("comments")
+    let clean = if comments { strip_block_comments(source)? } else { source.clone() }
+    markdown_impl(source, clean, extensions)?
+}
+
+priv fn markdown_has_raw_block(source: str) -> bool {
+    let found = false
+    md.parse_events(source, .CommonMark) { batch, _inl =>
+        for i in 0..batch.events.len {
+            match batch.events[i] {
+                .Raw { .. } => { found = true }
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+priv fn markdown_profile(source: str, extensions: Vec<str>, profile: str) -> str fails { Problem } {
+    let comments = extensions.contains("comments")
+    let clean = if comments { strip_block_comments(source)? } else { source.clone() }
+    if profile == "xhtml" {
+        if markdown_has_raw_block(clean) {
+            fail error("RawHtmlNotXmlWellFormed: raw HTML is not allowed under render_profile: xhtml; remove raw HTML or switch the page to render_profile: html")
+        }
+        let no_inline = if comments {
+            let token = "RKCOMMENTTOKEN"
+            while clean.contains(token) { token.push("X") }
+            strip_inline_comments_with(clean, token)?
+        } else { clean.clone() }
+        if markdown_has_raw_html(no_inline) {
+            fail error("RawHtmlNotXmlWellFormed: raw HTML is not allowed under render_profile: xhtml; remove raw HTML or switch the page to render_profile: html")
+        }
+    }
+    markdown_impl(source, clean, extensions)?
 }

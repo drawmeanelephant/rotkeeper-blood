@@ -6,7 +6,7 @@ Usage:
 Commands:
   preflight   Report native renderer availability and compatibility
   status      Display environment health status reports
-  render      Convert Markdown and Textile content into HTML with the native renderer
+  render      Convert Markdown and Textile content into HTML or XHTML with the native renderer
   assets      Mirror assets and generate a checksum manifest
   pack        Archive output, content or the full system into tar.gz tombs
   release     Package the canonical framework distribution zip
