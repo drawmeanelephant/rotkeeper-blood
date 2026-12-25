@@ -10,7 +10,7 @@ check: prepare
 	blood check app
 	blood lint app
 prepare: vendor/$(BLOOD_REV)
-	@case "$$(blood --version)" in 'blood 0.0.19 (#54f5e63e, store vintage #'*) ;; *) echo 'Expected Blood 0.0.19 #54f5e63e'; exit 1 ;; esac
+	@case "$$(blood --version)" in 'blood 0.0.19 ('*', store vintage #'*) ;; *) echo 'Expected Blood 0.0.19'; exit 1 ;; esac
 vendor/$(BLOOD_REV):
 	mkdir -p vendor
 	git -C "$(BLOOD_SRC)" archive $(BLOOD_REV) pkg/ansi pkg/md pkg/yaml pkg/xml pkg/tar pkg/zip pkg/git pkg/diff pkg/walk LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt > vendor/packages.tar

@@ -3,9 +3,10 @@
 Audit of the runtime, build and test dependencies of Rotkeeper Blood, and of the
 licenses that apply to the compiled executable and its vendored sources. Observed
 on macOS arm64 with Blood 0.0.19 (`#54f5e63e`, std store `#c0ae8ad1`) and the
-pinned Blood sources at `65f0680bede8952f5e9ae001df9446efc284dfcc`. The store
-vintage is platform-specific; `make prepare` checks the compiler version and
-revision (`blood 0.0.19 (#54f5e63e`) and accepts each target's own store vintage.
+pinned Blood sources at `65f0680bede8952f5e9ae001df9446efc284dfcc`. The compiler
+image hash and store vintage printed by `blood --version` are platform-specific
+(the v0.0.19 archives are built per target); `make prepare` checks `blood 0.0.19`
+with a store vintage and accepts each target's own build.
 
 ## Runtime
 
